@@ -6,7 +6,11 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "test": "node --import ./scripts/ts-test-register.mjs --test \"tests/**/*.test.ts\"",
+    "ratchets": "node scripts/check_architecture_ratchets.mjs",
+    "formal:export": "node scripts/export_state_tables.mjs",
+    "formal:tla": "python3 scripts/run_tla.py"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.71.0",
