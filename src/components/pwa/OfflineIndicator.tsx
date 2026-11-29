@@ -1,29 +1,40 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { WifiOff, Wifi } from "lucide-react";
 
 /**
- * Shows a banner when the user goes offline
- * Automatically hides when back online
+ * Shows a banner when the user goes offline.
+ * Automatically hides when back online with deterministic timer cleanup.
  */
 export function OfflineIndicator() {
   const [isOnline, setIsOnline] = useState(true);
   const [showReconnected, setShowReconnected] = useState(false);
+  const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    // Set initial state
     setIsOnline(navigator.onLine);
+
+    const clearHideTimer = () => {
+      if (hideTimerRef.current !== null) {
+        clearTimeout(hideTimerRef.current);
+        hideTimerRef.current = null;
+      }
+    };
 
     const handleOnline = () => {
       setIsOnline(true);
-      // Show "reconnected" message briefly
       setShowReconnected(true);
-      setTimeout(() => setShowReconnected(false), 2000);
+      clearHideTimer();
+      hideTimerRef.current = setTimeout(() => {
+        hideTimerRef.current = null;
+        setShowReconnected(false);
+      }, 2000);
     };
 
     const handleOffline = () => {
+      clearHideTimer();
       setIsOnline(false);
       setShowReconnected(false);
     };
@@ -32,6 +43,7 @@ export function OfflineIndicator() {
     window.addEventListener("offline", handleOffline);
 
     return () => {
+      clearHideTimer();
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
     };

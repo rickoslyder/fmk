@@ -1,73 +1,62 @@
 import { NextRequest, NextResponse } from "next/server";
+import {
+  IMAGE_PROXY_RESPONSE_HEADERS,
+  SECURITY_LIMITS,
+} from "@/lib/state";
+import {
+  ApiError,
+  apiErrorResponse,
+  classifyApiError,
+  fetchExternalBytes,
+} from "@/lib/core";
+
+const PROXY_ERROR_HEADERS = {
+  "X-Content-Type-Options": IMAGE_PROXY_RESPONSE_HEADERS["X-Content-Type-Options"],
+  "Content-Security-Policy": IMAGE_PROXY_RESPONSE_HEADERS["Content-Security-Policy"],
+  "Referrer-Policy": IMAGE_PROXY_RESPONSE_HEADERS["Referrer-Policy"],
+} as const;
 
 /**
- * Image proxy endpoint to bypass CORS restrictions
- * Returns the image as base64 for caching in IndexedDB
+ * Hardened image proxy endpoint.
+ * Enforces HTTPS-only, default port, exact host allowlist, manual redirects (rejected),
+ * raster-only MIME allowlist (blocking SVG/HTML XSS), streaming byte cap, and sandboxed headers.
  */
 export async function GET(request: NextRequest) {
   const url = request.nextUrl.searchParams.get("url");
 
-  if (!url) {
-    return NextResponse.json(
-      { error: "Missing url parameter" },
-      { status: 400 }
+  if (!url || url.trim().length === 0) {
+    return apiErrorResponse(
+      new ApiError("BAD_REQUEST", "Missing url parameter"),
+      PROXY_ERROR_HEADERS
     );
   }
 
   try {
-    // Validate URL
-    const imageUrl = new URL(url);
-
-    // Only allow certain domains for security
-    const allowedDomains = [
-      "image.tmdb.org",
-      "upload.wikimedia.org",
-      "commons.wikimedia.org",
-      "en.wikipedia.org",
-    ];
-
-    if (!allowedDomains.some(domain => imageUrl.hostname.includes(domain))) {
-      return NextResponse.json(
-        { error: "Domain not allowed" },
-        { status: 403 }
-      );
-    }
-
-    // Fetch the image
-    const response = await fetch(url, {
-      headers: {
-        "User-Agent": "FMK-Game/1.0",
-      },
+    const result = await fetchExternalBytes(url, {
+      policy: "image-proxy",
+      maxBytes: SECURITY_LIMITS.IMAGE_PROXY_MAX_BYTES,
+      timeoutMs: SECURITY_LIMITS.HTTP_DEFAULT_TIMEOUT_MS,
+      signal: request.signal,
+      requireRasterImageMime: true,
     });
 
-    if (!response.ok) {
-      return NextResponse.json(
-        { error: `Failed to fetch image: ${response.status}` },
-        { status: response.status }
-      );
-    }
+    const base64 = Buffer.from(result.bytes).toString("base64");
+    const dataUrl = `data:${result.contentType};base64,${base64}`;
 
-    const contentType = response.headers.get("content-type") || "image/jpeg";
-
-    // Get image as array buffer
-    const arrayBuffer = await response.arrayBuffer();
-    const buffer = Buffer.from(arrayBuffer);
-
-    // Convert to base64
-    const base64 = buffer.toString("base64");
-    const dataUrl = `data:${contentType};base64,${base64}`;
-
-    return NextResponse.json({
-      success: true,
-      dataUrl,
-      contentType,
-      size: buffer.length,
-    });
-  } catch (error) {
-    console.error("Image proxy error:", error);
     return NextResponse.json(
-      { error: "Failed to proxy image" },
-      { status: 500 }
+      {
+        success: true,
+        dataUrl,
+        contentType: result.contentType,
+        size: result.bytes.byteLength,
+      },
+      {
+        status: 200,
+        headers: IMAGE_PROXY_RESPONSE_HEADERS,
+      }
     );
+  } catch (error) {
+    const classified = classifyApiError(error, { signal: request.signal });
+    return apiErrorResponse(classified, PROXY_ERROR_HEADERS);
   }
 }

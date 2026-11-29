@@ -3,111 +3,95 @@ import {
   getAnthropicClient,
   CATEGORY_VALIDATION_SYSTEM_PROMPT,
   buildValidationPrompt,
+  validateValidateRequest,
+  parseValidationResultFromText,
+  type ValidationScoreResult,
 } from "@/lib/ai";
+import { SECURITY_LIMITS } from "@/lib/state";
+import {
+  ApiError,
+  apiErrorResponse,
+  classifyApiError,
+  createTimedAbortSignal,
+  readBoundedJsonBody,
+} from "@/lib/core";
 
-interface ValidateRequest {
-  categoryDescription: string;
-  people: Array<{
-    name: string;
-    gender: string;
-    birthYear: number;
-  }>;
-}
-
-interface ValidationResult {
+const DEFAULT_FALLBACK_VALIDATION: ValidationScoreResult = {
   scores: {
-    relevance: number;
-    recognition: number;
-    diversity: number;
-    appropriateness: number;
-    imageAvailability: number;
-  };
-  overallScore: number;
-  feedback: string;
-  flaggedPeople: string[];
-  suggestions: string[];
-}
+    relevance: 7,
+    recognition: 7,
+    diversity: 7,
+    appropriateness: 8,
+    imageAvailability: 7,
+  },
+  overallScore: 7.2,
+  feedback: "Unable to fully validate, but list appears reasonable.",
+  flaggedPeople: [],
+  suggestions: [],
+};
 
 export async function POST(request: NextRequest) {
-  try {
-    const body: ValidateRequest = await request.json();
-    const { categoryDescription, people } = body;
+  const timed = createTimedAbortSignal(
+    request.signal,
+    SECURITY_LIMITS.AI_REQUEST_TIMEOUT_MS
+  );
 
-    if (!categoryDescription || !people || people.length === 0) {
-      return NextResponse.json(
-        { error: "Missing required fields" },
-        { status: 400 }
-      );
+  try {
+    const rawBody = await readBoundedJsonBody(
+      request,
+      SECURITY_LIMITS.AI_REQUEST_MAX_BYTES
+    );
+
+    const validated = validateValidateRequest(rawBody);
+    if (!validated.ok) {
+      throw new ApiError("BAD_REQUEST", validated.error);
     }
 
+    const { categoryDescription, people } = validated.value;
     const client = getAnthropicClient();
     const userPrompt = buildValidationPrompt(categoryDescription, people);
 
-    const message = await client.messages.create({
-      model: "claude-sonnet-4-20250514",
-      max_tokens: 1024,
-      system: CATEGORY_VALIDATION_SYSTEM_PROMPT,
-      messages: [
-        {
-          role: "user",
-          content: userPrompt,
-        },
-      ],
-    });
+    const message = await client.messages.create(
+      {
+        model: "claude-sonnet-4-20250514",
+        max_tokens: 1024,
+        system: CATEGORY_VALIDATION_SYSTEM_PROMPT,
+        messages: [
+          {
+            role: "user",
+            content: userPrompt,
+          },
+        ],
+      },
+      { signal: timed.signal }
+    );
 
-    // Extract text content
     const textContent = message.content.find((c) => c.type === "text");
     if (!textContent || textContent.type !== "text") {
       throw new Error("No text response from AI");
     }
 
-    // Parse JSON response
-    let validation: ValidationResult;
-    try {
-      // Try to extract JSON from the response
-      const jsonMatch = textContent.text.match(/\{[\s\S]*\}/);
-      if (!jsonMatch) {
-        throw new Error("No JSON object found in response");
-      }
-      validation = JSON.parse(jsonMatch[0]);
-    } catch (parseError) {
-      console.error("Failed to parse validation response:", textContent.text);
-      // Return a default validation if parsing fails
-      return NextResponse.json({
-        success: true,
-        validation: {
-          scores: {
-            relevance: 7,
-            recognition: 7,
-            diversity: 7,
-            appropriateness: 8,
-            imageAvailability: 7,
-          },
-          overallScore: 7.2,
-          feedback: "Unable to fully validate, but list appears reasonable.",
-          flaggedPeople: [],
-          suggestions: [],
-        },
-      });
-    }
-
-    return NextResponse.json({
-      success: true,
-      validation,
-    });
-  } catch (error) {
-    console.error("AI validation error:", error);
-
-    if (error instanceof Error && error.message.includes("ANTHROPIC_API_KEY")) {
-      return NextResponse.json(
-        { error: "AI service not configured" },
-        { status: 503 }
-      );
-    }
+    const validation =
+      parseValidationResultFromText(textContent.text) ??
+      DEFAULT_FALLBACK_VALIDATION;
 
     return NextResponse.json(
-      { error: "Failed to validate category" },
-      { status: 500 }
+      {
+        success: true,
+        validation,
+      },
+      {
+        status: 200,
+        headers: { "X-Content-Type-Options": "nosniff" },
+      }
     );
+  } catch (error) {
+    const classified = classifyApiError(error, {
+      signal: request.signal,
+      didTimeout: timed.didTimeout(),
+    });
+    return apiErrorResponse(classified);
+  } finally {
+    timed.cleanup();
   }
 }

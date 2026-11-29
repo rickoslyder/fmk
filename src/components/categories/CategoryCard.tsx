@@ -20,10 +20,13 @@ import {
   Calendar,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
+import { safeGet } from "@/lib/core";
 import type { CategoryMeta, CategoryIcon } from "@/types";
 import { cn } from "@/lib/utils";
 
-const ICON_MAP: Record<CategoryIcon, React.ComponentType<{ className?: string }>> = {
+const ICON_MAP: Readonly<
+  Record<CategoryIcon, React.ComponentType<{ className?: string }>>
+> = {
   film: Film,
   music: Music,
   trophy: Trophy,
@@ -48,7 +51,7 @@ interface CategoryCardProps {
 }
 
 export function CategoryCard({ category, className }: CategoryCardProps) {
-  const Icon = ICON_MAP[category.icon] ?? Sparkles;
+  const Icon = safeGet(ICON_MAP, category.icon) ?? Sparkles;
 
   return (
     <Link href={`/setup?category=${category.id}`}>

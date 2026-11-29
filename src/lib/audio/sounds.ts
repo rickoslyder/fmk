@@ -1,7 +1,9 @@
 /**
- * Sound effects manager for FMK game
- * Uses Web Audio API for low-latency sound playback
+ * Sound effects manager for FMK game.
+ * Uses Web Audio API for low-latency sound playback with prototype-safe lookups.
  */
+
+import { safeGet } from "@/lib/core";
 
 type SoundType =
   | "tap"
@@ -13,7 +15,12 @@ type SoundType =
   | "reveal";
 
 // Sound configuration
-const SOUNDS: Record<SoundType, { frequency: number; duration: number; type: OscillatorType; volume: number }> = {
+const SOUNDS: Readonly<
+  Record<
+    SoundType,
+    { frequency: number; duration: number; type: OscillatorType; volume: number }
+  >
+> = {
   tap: { frequency: 800, duration: 50, type: "sine", volume: 0.2 },
   swipe: { frequency: 400, duration: 100, type: "sine", volume: 0.15 },
   assign: { frequency: 600, duration: 80, type: "triangle", volume: 0.25 },
@@ -24,7 +31,7 @@ const SOUNDS: Record<SoundType, { frequency: number; duration: number; type: Osc
 };
 
 // Multi-tone sounds (success/reveal have melodic sequences)
-const MELODIC_SOUNDS: Partial<Record<SoundType, number[]>> = {
+const MELODIC_SOUNDS: Readonly<Partial<Record<SoundType, readonly number[]>>> = {
   success: [523, 659, 784], // C5, E5, G5 - major chord arpeggio
   reveal: [392, 494, 587], // G4, B4, D5 - major chord
 };
@@ -32,32 +39,29 @@ const MELODIC_SOUNDS: Partial<Record<SoundType, number[]>> = {
 let audioContext: AudioContext | null = null;
 let soundEnabled = true;
 
-/**
- * Initialize or get audio context
- */
 function getAudioContext(): AudioContext | null {
   if (typeof window === "undefined") return null;
 
   if (!audioContext) {
     try {
-      audioContext = new (window.AudioContext || (window as typeof window & { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
+      const AudioCtor =
+        window.AudioContext ||
+        (window as typeof window & { webkitAudioContext?: typeof AudioContext })
+          .webkitAudioContext;
+      if (!AudioCtor) return null;
+      audioContext = new AudioCtor();
     } catch {
-      console.warn("Web Audio API not supported");
       return null;
     }
   }
 
-  // Resume context if suspended (browser autoplay policy)
   if (audioContext.state === "suspended") {
-    audioContext.resume();
+    void audioContext.resume().catch(() => undefined);
   }
 
   return audioContext;
 }
 
-/**
- * Play a single tone
- */
 function playTone(
   ctx: AudioContext,
   frequency: number,
@@ -73,7 +77,10 @@ function playTone(
   oscillator.frequency.setValueAtTime(frequency, ctx.currentTime + startTime);
 
   gainNode.gain.setValueAtTime(volume, ctx.currentTime + startTime);
-  gainNode.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + startTime + duration / 1000);
+  gainNode.gain.exponentialRampToValueAtTime(
+    0.001,
+    ctx.currentTime + startTime + duration / 1000
+  );
 
   oscillator.connect(gainNode);
   gainNode.connect(ctx.destination);
@@ -91,11 +98,12 @@ export function playSound(sound: SoundType): void {
   const ctx = getAudioContext();
   if (!ctx) return;
 
-  const config = SOUNDS[sound];
-  const melodicSequence = MELODIC_SOUNDS[sound];
+  const config = safeGet(SOUNDS, sound);
+  if (!config) return;
+
+  const melodicSequence = safeGet(MELODIC_SOUNDS, sound);
 
   if (melodicSequence) {
-    // Play melodic sequence with slight delays
     melodicSequence.forEach((freq, index) => {
       playTone(ctx, freq, config.duration, config.type, config.volume, index * 0.08);
     });
@@ -104,24 +112,14 @@ export function playSound(sound: SoundType): void {
   }
 }
 
-/**
- * Enable or disable sounds
- */
 export function setSoundEnabled(enabled: boolean): void {
   soundEnabled = enabled;
 }
 
-/**
- * Check if sounds are enabled
- */
 export function isSoundEnabled(): boolean {
   return soundEnabled;
 }
 
-/**
- * Initialize audio context on user interaction
- * Call this early to ensure sounds work later
- */
 export function initAudio(): void {
   getAudioContext();
 }

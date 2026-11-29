@@ -1,60 +1,49 @@
 import { GoogleGenAI } from "@google/genai";
+import {
+  parseGeneratedPeopleFromText,
+  type GeneratedPersonPayload,
+} from "./validation";
 
 // Initialize Gemini client (server-side only)
 let geminiClient: GoogleGenAI | null = null;
+let cachedGeminiKey: string | undefined;
 
 export function getGeminiClient(): GoogleGenAI | null {
-  if (!geminiClient) {
-    const apiKey = process.env.GOOGLE_AI_API_KEY;
-    if (!apiKey) {
-      console.log("[Gemini] No GOOGLE_AI_API_KEY found in environment");
-      return null;
-    }
-    console.log("[Gemini] Initializing client with API key:", apiKey.substring(0, 10) + "...");
+  const apiKey = process.env.GOOGLE_AI_API_KEY;
+  if (!apiKey) {
+    geminiClient = null;
+    cachedGeminiKey = undefined;
+    return null;
+  }
+  if (!geminiClient || cachedGeminiKey !== apiKey) {
     geminiClient = new GoogleGenAI({ apiKey });
+    cachedGeminiKey = apiKey;
   }
   return geminiClient;
 }
 
-export interface GeminiGeneratedPerson {
-  name: string;
-  gender: "male" | "female" | "other";
-  birthYear: number;
-  reason?: string;
-}
+export type GeminiGeneratedPerson = GeneratedPersonPayload;
 
 export interface GeminiGenerationResult {
   people: GeminiGeneratedPerson[];
-  logs: string[];
-  rawResponse?: string;
 }
 
 /**
- * Generate people using Gemini with Google Search grounding
- * This provides real-time, accurate information about celebrities
+ * Generate people using Gemini with Google Search grounding.
+ * Propagates AbortSignal into the SDK request and strictly validates output JSON.
  */
 export async function generatePeopleWithGemini(
   categoryDescription: string,
   count: number = 30,
   genderFilter?: string[],
   ageRange?: [number, number],
-  onProgress?: (step: string) => void
+  abortSignal?: AbortSignal
 ): Promise<GeminiGenerationResult> {
-  const logs: string[] = [];
-  const log = (msg: string) => {
-    console.log(msg);
-    logs.push(msg);
-  };
-
-  log(`[Gemini] Starting generation for: "${categoryDescription}"`);
-  onProgress?.("Initializing Gemini AI...");
-
   const client = getGeminiClient();
   if (!client) {
-    throw new Error("GOOGLE_AI_API_KEY environment variable is not set");
+    throw new Error("GOOGLE_AI_API_KEY is not configured");
   }
 
-  // Build the prompt - designed to trigger Google Search grounding
   let prompt = `I need you to search the web and find REAL people who match this specific category: "${categoryDescription}"
 
 IMPORTANT: You MUST use Google Search to find the ACTUAL people for this category. Do NOT make up names or guess. Search for real, verified information.
@@ -92,115 +81,22 @@ After searching, output ONLY a valid JSON array with this exact structure (no ot
 
 Remember: Search first, then return ONLY the JSON array based on what you found.`;
 
-  log("[Gemini] Built prompt, length: " + prompt.length);
-  onProgress?.("Searching the web for people...");
+  const response = await client.models.generateContent({
+    model: "gemini-2.5-flash",
+    contents: prompt,
+    config: {
+      abortSignal,
+      tools: [{ googleSearch: {} }],
+      systemInstruction:
+        "You are a research assistant that ALWAYS uses Google Search to find accurate, real-world information. Never make up or guess information - always search first. Your responses must be based on actual search results.",
+    },
+  });
 
-  // Enable Google Search grounding
-  const groundingTool = {
-    googleSearch: {},
-  };
-
-  let rawResponse = "";
-
-  try {
-    log("[Gemini] Calling generateContent with model: gemini-2.5-flash");
-    const response = await client.models.generateContent({
-      model: "gemini-2.5-flash",
-      contents: prompt,
-      config: {
-        tools: [groundingTool],
-        systemInstruction: "You are a research assistant that ALWAYS uses Google Search to find accurate, real-world information. Never make up or guess information - always search first. Your responses must be based on actual search results.",
-      },
-    });
-
-    log("[Gemini] Got response, type: " + typeof response);
-    log("[Gemini] Response keys: " + Object.keys(response || {}).join(", "));
-
-    onProgress?.("Processing AI response...");
-
-    // Try multiple ways to get the response text
-    let text = response.text;
-    log("[Gemini] response.text preview: " + (text?.substring(0, 200) || "EMPTY/UNDEFINED"));
-
-    // If .text is empty, try other properties
-    if (!text) {
-      log("[Gemini] Trying alternative response access...");
-      log("[Gemini] response constructor: " + response?.constructor?.name);
-
-      // Try to stringify the whole response
-      try {
-        const fullResponse = JSON.stringify(response, null, 2);
-        log("[Gemini] Full response JSON: " + fullResponse.substring(0, 2000));
-        rawResponse = fullResponse;
-      } catch (e) {
-        log("[Gemini] Could not stringify response: " + e);
-      }
-
-      // Check if response has candidates
-      const anyResponse = response as unknown as Record<string, unknown>;
-      if (anyResponse.candidates) {
-        log("[Gemini] Found candidates: " + JSON.stringify(anyResponse.candidates).substring(0, 500));
-      }
-      if (anyResponse.text === "") {
-        log("[Gemini] response.text is empty string (not undefined)");
-      }
-
-      const err = new Error("No text response from Gemini - response.text is empty or undefined");
-      (err as Error & { logs: string[] }).logs = logs;
-      throw err;
-    }
-
-    rawResponse = text;
-    log("[Gemini] Got response text, length: " + text.length);
-    log("[Gemini] First 500 chars: " + text.substring(0, 500));
-
-    // Strip markdown code blocks if present
-    let cleanedText = text;
-    if (text.includes("```json")) {
-      cleanedText = text.replace(/```json\s*/g, "").replace(/```\s*/g, "");
-      log("[Gemini] Stripped markdown code blocks");
-    } else if (text.includes("```")) {
-      cleanedText = text.replace(/```\s*/g, "");
-      log("[Gemini] Stripped generic code blocks");
-    }
-
-    // Parse JSON response
-    const jsonMatch = cleanedText.match(/\[[\s\S]*\]/);
-    if (!jsonMatch) {
-      log("[Gemini] No JSON array found. Full response saved to rawResponse");
-      const err = new Error(`No JSON array in response. Got: ${text.substring(0, 300)}`);
-      (err as Error & { logs: string[]; rawResponse: string }).logs = logs;
-      (err as Error & { logs: string[]; rawResponse: string }).rawResponse = rawResponse;
-      throw err;
-    }
-
-    log("[Gemini] Extracted JSON, length: " + jsonMatch[0].length);
-    onProgress?.("Parsing results...");
-
-    let people: GeminiGeneratedPerson[];
-    try {
-      people = JSON.parse(jsonMatch[0]);
-    } catch (parseError) {
-      log("[Gemini] JSON parse error: " + parseError);
-      log("[Gemini] Attempted to parse: " + jsonMatch[0].substring(0, 500));
-      const err = new Error(`Failed to parse JSON: ${parseError}`);
-      (err as Error & { logs: string[] }).logs = logs;
-      throw err;
-    }
-
-    log("[Gemini] Parsed array length: " + people.length);
-    if (people.length > 0) {
-      log("[Gemini] First person: " + JSON.stringify(people[0]));
-    } else {
-      log("[Gemini] WARNING: Parsed array is EMPTY!");
-    }
-
-    return { people, logs, rawResponse };
-  } catch (error) {
-    log("[Gemini] Error during generation: " + (error instanceof Error ? error.message : String(error)));
-    if (error instanceof Error) {
-      (error as Error & { logs: string[] }).logs = logs;
-    }
-    throw error;
+  const text = response.text;
+  if (!text) {
+    throw new Error("No text response from Gemini");
   }
+
+  const people = parseGeneratedPeopleFromText(text, count);
+  return { people };
 }

@@ -1,21 +1,97 @@
 import { db } from "./schema";
 import { DEFAULT_PREFERENCES } from "@/types";
+import {
+  canTransitionDbInitState,
+  type DbInitState,
+} from "@/lib/state";
+
+export interface SingleFlightInitializer {
+  getState: () => DbInitState;
+  run: () => Promise<void>;
+  reset: () => void;
+}
 
 /**
- * Initialize the database with default data
- * Called on first app load
+ * Pure single-flight, idempotent initializer governed by canonical DB_INIT_TRANSITIONS.
+ * Prevents React StrictMode double-mount races and concurrent duplicate writes.
+ */
+export function createSingleFlightInitializer(
+  task: () => Promise<void>
+): SingleFlightInitializer {
+  let state: DbInitState = "uninitialized";
+  let inFlight: Promise<void> | null = null;
+
+  const transition = (next: DbInitState) => {
+    if (!canTransitionDbInitState(state, next)) {
+      throw new Error(`Invalid DB init state transition: ${state} -> ${next}`);
+    }
+    state = next;
+  };
+
+  const run = async (): Promise<void> => {
+    if (state === "ready") {
+      return;
+    }
+    if (inFlight !== null) {
+      return inFlight;
+    }
+
+    transition("initializing");
+    const promise = (async () => {
+      try {
+        await task();
+        transition("ready");
+      } catch (err) {
+        if (canTransitionDbInitState(state, "failed")) {
+          transition("failed");
+        }
+        throw err;
+      } finally {
+        inFlight = null;
+      }
+    })();
+
+    inFlight = promise;
+    return promise;
+  };
+
+  const reset = (): void => {
+    inFlight = null;
+    if (state !== "uninitialized" && canTransitionDbInitState(state, "uninitialized")) {
+      state = "uninitialized";
+    } else if (state === "initializing") {
+      state = "uninitialized";
+    }
+  };
+
+  return {
+    getState: () => state,
+    run,
+    reset,
+  };
+}
+
+const preferencesInitializer = createSingleFlightInitializer(async () => {
+  await db.transaction("rw", db.preferences, async () => {
+    const existingPrefs = await db.preferences.get("user-preferences");
+    if (!existingPrefs) {
+      await db.preferences.put({
+        ...DEFAULT_PREFERENCES,
+        updatedAt: Date.now(),
+      });
+    }
+  });
+});
+
+/**
+ * Initialize the database with default data (single-flight, transactional, idempotent).
  */
 export async function initializeDatabase(): Promise<void> {
-  // Check if preferences exist
-  const existingPrefs = await db.preferences.get("user-preferences");
+  return preferencesInitializer.run();
+}
 
-  if (!existingPrefs) {
-    // First time user - set default preferences
-    await db.preferences.put({
-      ...DEFAULT_PREFERENCES,
-      updatedAt: Date.now(),
-    });
-  }
+export function getDatabaseInitState(): DbInitState {
+  return preferencesInitializer.getState();
 }
 
 /**
@@ -30,17 +106,19 @@ export async function isFirstTimeUser(): Promise<boolean> {
  * Mark onboarding as complete
  */
 export async function completeOnboarding(): Promise<void> {
-  const prefs = await db.preferences.get("user-preferences");
-  await db.preferences.put({
-    ...(prefs ?? DEFAULT_PREFERENCES),
-    id: "user-preferences",
-    onboardingComplete: true,
-    updatedAt: Date.now(),
+  await db.transaction("rw", db.preferences, async () => {
+    const prefs = await db.preferences.get("user-preferences");
+    await db.preferences.put({
+      ...(prefs ?? DEFAULT_PREFERENCES),
+      id: "user-preferences",
+      onboardingComplete: true,
+      updatedAt: Date.now(),
+    });
   });
 }
 
 /**
- * Clear all user data (for debugging/reset)
+ * Clear all user data (including savedPlayers) atomically.
  */
 export async function clearAllData(): Promise<void> {
   await db.transaction(
@@ -54,6 +132,7 @@ export async function clearAllData(): Promise<void> {
       db.gameHistory,
       db.cachedImages,
       db.dailyChallenges,
+      db.savedPlayers,
     ],
     async () => {
       await db.preferences.clear();
@@ -64,8 +143,10 @@ export async function clearAllData(): Promise<void> {
       await db.gameHistory.clear();
       await db.cachedImages.clear();
       await db.dailyChallenges.clear();
+      await db.savedPlayers.clear();
     }
   );
+  preferencesInitializer.reset();
 }
 
 /**

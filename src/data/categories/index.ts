@@ -1,4 +1,5 @@
 import type { Person, CategoryMeta } from "@/types";
+import { shuffle } from "@/lib/game/selection";
 
 // Import all category data
 import movieStarsData from "./movie-stars.json";
@@ -13,7 +14,7 @@ import modelsData from "./models.json";
 import chefsData from "./chefs.json";
 
 /** Category data structure from JSON files */
-interface CategoryData {
+export interface CategoryData {
   id: string;
   name: string;
   description: string;
@@ -36,6 +37,11 @@ export const CATEGORIES_DATA: CategoryData[] = [
   chefsData as CategoryData,
 ];
 
+/** Prototype-safe lookup index by category ID */
+const CATEGORY_MAP = new Map<string, CategoryData>(
+  CATEGORIES_DATA.map((category) => [category.id, category])
+);
+
 /** Get category metadata with people counts */
 export function getCategoryMeta(): CategoryMeta[] {
   return CATEGORIES_DATA.map((cat) => ({
@@ -49,7 +55,7 @@ export function getCategoryMeta(): CategoryMeta[] {
 
 /** Get all people from a category */
 export function getPeopleByCategory(categoryId: string): Person[] {
-  const category = CATEGORIES_DATA.find((c) => c.id === categoryId);
+  const category = CATEGORY_MAP.get(categoryId);
   return category?.people ?? [];
 }
 
@@ -58,14 +64,16 @@ export function getAllPeople(): Person[] {
   return CATEGORIES_DATA.flatMap((c) => c.people);
 }
 
-/** Get a random selection of people across all categories */
+/** Get a random unbiased Fisher-Yates selection of people across all categories */
 export function getRandomPeople(count: number): Person[] {
+  if (!Number.isFinite(count) || count <= 0) {
+    return [];
+  }
   const allPeople = getAllPeople();
-  const shuffled = [...allPeople].sort(() => Math.random() - 0.5);
-  return shuffled.slice(0, count);
+  return shuffle(allPeople).slice(0, Math.floor(count));
 }
 
 /** Get category by ID */
 export function getCategoryById(categoryId: string): CategoryData | undefined {
-  return CATEGORIES_DATA.find((c) => c.id === categoryId);
+  return CATEGORY_MAP.get(categoryId);
 }

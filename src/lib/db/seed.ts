@@ -1,33 +1,54 @@
 import { db } from "./schema";
+import { createSingleFlightInitializer } from "./init";
 import { CATEGORIES_DATA } from "@/data/categories";
+import { createNullProtoRecord } from "@/lib/core";
 import type { Person } from "@/types";
 
 /**
- * Seed the database with pre-built category data
- * This should be called on first app launch after onboarding
+ * Pure helper computing deterministic seeded people records from static category JSON.
  */
-export async function seedCategories(): Promise<void> {
-  // Check if data already exists
-  const existingCount = await db.people.count();
-  if (existingCount > 0) {
-    console.log("Database already seeded, skipping...");
-    return;
-  }
-
-  console.log("Seeding database with category data...");
-
-  // Collect all people from all categories
-  const allPeople: Person[] = CATEGORIES_DATA.flatMap((category) =>
+export function buildSeedPeople(): Person[] {
+  return CATEGORIES_DATA.flatMap((category) =>
     category.people.map((person) => ({
       ...person,
       categoryId: category.id,
     }))
   );
+}
 
-  // Bulk insert all people
-  await db.people.bulkAdd(allPeople);
+/**
+ * Pure prototype-safe category counter helper.
+ */
+export function countPeopleByCategory(
+  people: readonly Pick<Person, "categoryId">[]
+): Record<string, number> {
+  const categoryCounts = createNullProtoRecord<number>();
+  for (const person of people) {
+    const current = Object.hasOwn(categoryCounts, person.categoryId)
+      ? categoryCounts[person.categoryId]
+      : 0;
+    categoryCounts[person.categoryId] = current + 1;
+  }
+  return categoryCounts;
+}
 
-  console.log(`Seeded ${allPeople.length} people across ${CATEGORIES_DATA.length} categories`);
+const seedInitializer = createSingleFlightInitializer(async () => {
+  const allPeople = buildSeedPeople();
+  await db.transaction("rw", db.people, async () => {
+    const existingCount = await db.people.count();
+    if (existingCount > 0) {
+      return;
+    }
+    // bulkPut inside a read-write transaction guarantees idempotency with zero ConstraintError races
+    await db.people.bulkPut(allPeople);
+  });
+});
+
+/**
+ * Seed the database with pre-built category data (single-flight & transactional).
+ */
+export async function seedCategories(): Promise<void> {
+  return seedInitializer.run();
 }
 
 /**
@@ -46,23 +67,20 @@ export async function getSeededStats(): Promise<{
   categoryCounts: Record<string, number>;
 }> {
   const people = await db.people.toArray();
-  const categoryCounts: Record<string, number> = {};
-
-  for (const person of people) {
-    categoryCounts[person.categoryId] = (categoryCounts[person.categoryId] || 0) + 1;
-  }
-
   return {
     totalPeople: people.length,
-    categoryCounts,
+    categoryCounts: countPeopleByCategory(people),
   };
 }
 
 /**
- * Reseed the database (clear and re-add)
- * Useful for updates to category data
+ * Atomically reseed the database (clear and bulkPut inside a single transaction).
  */
 export async function reseedCategories(): Promise<void> {
-  await db.people.clear();
-  await seedCategories();
+  const allPeople = buildSeedPeople();
+  await db.transaction("rw", db.people, async () => {
+    await db.people.clear();
+    await db.people.bulkPut(allPeople);
+  });
+  seedInitializer.reset();
 }

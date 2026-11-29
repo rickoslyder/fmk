@@ -1,6 +1,5 @@
 "use client";
 
-import { useState } from "react";
 import { Settings, RotateCcw, Download, Share, CheckCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -22,7 +21,6 @@ export default function SettingsPage() {
   const preferences = usePreferences();
   const updatePreferences = useUpdatePreferences();
   const { isInstallable, isInstalled, isIOS, isSafari, promptInstall } = usePWA();
-  const [isSaving, setIsSaving] = useState(false);
 
   if (!preferences) {
     return <div className="p-4">Loading...</div>;
@@ -42,27 +40,19 @@ export default function SettingsPage() {
     // Don't allow empty filter
     if (newFilter.length === 0) return;
 
-    setIsSaving(true);
     await updatePreferences({ genderFilter: newFilter });
-    setIsSaving(false);
   };
 
   const handleAgeChange = async (value: number[]) => {
-    setIsSaving(true);
     await updatePreferences({ ageRange: value as [number, number] });
-    setIsSaving(false);
   };
 
   const handleSoundToggle = async (enabled: boolean) => {
-    setIsSaving(true);
     await updatePreferences({ soundEnabled: enabled });
-    setIsSaving(false);
   };
 
   const handleHapticsToggle = async (enabled: boolean) => {
-    setIsSaving(true);
     await updatePreferences({ hapticsEnabled: enabled });
-    setIsSaving(false);
   };
 
   const handleReset = async () => {

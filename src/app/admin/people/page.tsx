@@ -5,7 +5,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { db } from "@/lib/db";
 import type { Person } from "@/types";
-import { Search, User, Filter } from "lucide-react";
+import { Search, User } from "lucide-react";
 
 interface PeopleFilters {
   search: string;

@@ -1,19 +1,18 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useParams, useSearchParams, useRouter } from "next/navigation";
+import { useParams, useSearchParams } from "next/navigation";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { db } from "@/lib/db";
 import { CATEGORIES_DATA } from "@/data/categories";
-import type { Person, CustomCategory } from "@/types";
+import type { Person } from "@/types";
 import {
   ArrowLeft,
   Trash2,
   Edit2,
   Plus,
   Save,
-  X,
   User,
 } from "lucide-react";
 import {
@@ -36,7 +35,6 @@ interface EditablePerson {
 export default function CategoryDetailPage() {
   const params = useParams();
   const searchParams = useSearchParams();
-  const router = useRouter();
   const categoryId = params.id as string;
   const isCustom = searchParams.get("custom") === "true";
 

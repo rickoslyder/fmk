@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { db } from "@/lib/db";
-import { seedCategories } from "@/lib/db/seed";
+import { reseedCategories } from "@/lib/db/seed";
+import { safeJsonParse } from "@/lib/core";
 import {
   Download,
   Upload,
@@ -117,44 +118,61 @@ export default function DatabasePage() {
 
     try {
       const text = await file.text();
-      const data = JSON.parse(text);
+      const parsed = safeJsonParse<Record<string, unknown>>(text);
+      if (!parsed.ok || typeof parsed.value !== "object" || parsed.value === null) {
+        throw new Error("Invalid backup file format");
+      }
+      const data = parsed.value;
 
-      if (!data.version || !data.exportedAt) {
+      if (!data.version || typeof data.exportedAt !== "string") {
         throw new Error("Invalid backup file format");
       }
 
       setProcessing(true);
 
-      // Import data
-      if (data.preferences?.length) {
-        await db.preferences.clear();
-        await db.preferences.bulkAdd(data.preferences);
-      }
+      // Import data inside a single atomic transaction
+      await db.transaction(
+        "rw",
+        [
+          db.preferences,
+          db.people,
+          db.customPeople,
+          db.customCategories,
+          db.customLists,
+          db.gameHistory,
+        ],
+        async () => {
+          if (Array.isArray(data.preferences) && data.preferences.length) {
+            await db.preferences.clear();
+            await db.preferences.bulkPut(data.preferences as Parameters<typeof db.preferences.bulkPut>[0]);
+          }
 
-      if (data.people?.length) {
-        await db.people.clear();
-        await db.people.bulkAdd(data.people);
-      }
+          if (Array.isArray(data.people) && data.people.length) {
+            await db.people.clear();
+            await db.people.bulkPut(data.people as Parameters<typeof db.people.bulkPut>[0]);
+          }
 
-      if (data.customPeople?.length) {
-        await db.customPeople.clear();
-        await db.customPeople.bulkAdd(data.customPeople);
-      }
+          if (Array.isArray(data.customPeople) && data.customPeople.length) {
+            await db.customPeople.clear();
+            await db.customPeople.bulkPut(data.customPeople as Parameters<typeof db.customPeople.bulkPut>[0]);
+          }
 
-      if (data.customCategories?.length) {
-        await db.customCategories.clear();
-        await db.customCategories.bulkAdd(data.customCategories);
-      }
+          if (Array.isArray(data.customCategories) && data.customCategories.length) {
+            await db.customCategories.clear();
+            await db.customCategories.bulkPut(data.customCategories as Parameters<typeof db.customCategories.bulkPut>[0]);
+          }
 
-      if (data.customLists?.length) {
-        await db.customLists.clear();
-        await db.customLists.bulkAdd(data.customLists);
-      }
+          if (Array.isArray(data.customLists) && data.customLists.length) {
+            await db.customLists.clear();
+            await db.customLists.bulkPut(data.customLists as Parameters<typeof db.customLists.bulkPut>[0]);
+          }
 
-      if (data.gameHistory?.length) {
-        await db.gameHistory.clear();
-        await db.gameHistory.bulkAdd(data.gameHistory);
-      }
+          if (Array.isArray(data.gameHistory) && data.gameHistory.length) {
+            await db.gameHistory.clear();
+            await db.gameHistory.bulkPut(data.gameHistory as Parameters<typeof db.gameHistory.bulkPut>[0]);
+          }
+        }
+      );
 
       await loadTableInfo();
       setMessage({
@@ -194,9 +212,8 @@ export default function DatabasePage() {
           break;
 
         case "reseed":
-          // Re-seed the database
-          await db.people.clear();
-          await seedCategories();
+          // Atomically re-seed the database
+          await reseedCategories();
           setMessage({ type: "success", text: "Database re-seeded" });
           break;
       }

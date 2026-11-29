@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useRef } from "react";
 import { motion } from "framer-motion";
 import { cn } from "@/lib/utils";
 
@@ -23,33 +23,47 @@ export function Timer({
   warningThreshold = 10,
   className,
 }: TimerProps) {
-  const [remaining, setRemaining] = useState(duration);
+  const safeDuration = Math.max(1, Math.floor(duration));
+  const [remaining, setRemaining] = useState(safeDuration);
+  const completedRef = useRef(false);
+  const onCompleteRef = useRef(onComplete);
+  const onTickRef = useRef(onTick);
+  onCompleteRef.current = onComplete;
+  onTickRef.current = onTick;
 
   useEffect(() => {
-    setRemaining(duration);
-  }, [duration]);
+    setRemaining(safeDuration);
+    completedRef.current = false;
+  }, [safeDuration]);
 
+  // Run single stable 1-second interval without side effects in state updater
   useEffect(() => {
-    if (isPaused || remaining <= 0) return;
+    if (isPaused || completedRef.current) return;
 
     const interval = setInterval(() => {
-      setRemaining((prev) => {
-        if (prev <= 1) {
-          onComplete();
-          return 0;
-        }
-        // Play tick sound in warning zone
-        if (prev <= warningThreshold && onTick) {
-          onTick();
-        }
-        return prev - 1;
-      });
+      setRemaining((prev) => (prev <= 1 ? 0 : prev - 1));
     }, 1000);
 
     return () => clearInterval(interval);
-  }, [isPaused, remaining, onComplete, onTick, warningThreshold]);
+  }, [isPaused, safeDuration]);
 
-  const percentage = (remaining / duration) * 100;
+  // Emit tick/complete side effects outside state updater (React 19 StrictMode safe)
+  useEffect(() => {
+    if (remaining === 0 && !completedRef.current) {
+      completedRef.current = true;
+      onCompleteRef.current();
+      return;
+    }
+    if (
+      remaining > 0 &&
+      remaining < safeDuration &&
+      remaining <= warningThreshold
+    ) {
+      onTickRef.current?.();
+    }
+  }, [remaining, safeDuration, warningThreshold]);
+
+  const percentage = (remaining / safeDuration) * 100;
   const isWarning = showWarning && remaining <= warningThreshold;
 
   const formatTime = (seconds: number): string => {
@@ -59,12 +73,7 @@ export function Timer({
   };
 
   return (
-    <div
-      className={cn(
-        "flex flex-col items-center gap-2",
-        className
-      )}
-    >
+    <div className={cn("flex flex-col items-center gap-2", className)}>
       {/* Circular progress */}
       <div className="relative h-20 w-20">
         <svg className="h-20 w-20 -rotate-90 transform">
@@ -110,56 +119,4 @@ export function Timer({
       </div>
     </div>
   );
-}
-
-export function useTimer(duration: number) {
-  const [remaining, setRemaining] = useState(duration);
-  const [isRunning, setIsRunning] = useState(false);
-  const [isComplete, setIsComplete] = useState(false);
-
-  useEffect(() => {
-    if (!isRunning || remaining <= 0) return;
-
-    const interval = setInterval(() => {
-      setRemaining((prev) => {
-        if (prev <= 1) {
-          setIsRunning(false);
-          setIsComplete(true);
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-
-    return () => clearInterval(interval);
-  }, [isRunning, remaining]);
-
-  const start = useCallback(() => {
-    setIsRunning(true);
-    setIsComplete(false);
-  }, []);
-
-  const pause = useCallback(() => {
-    setIsRunning(false);
-  }, []);
-
-  const resume = useCallback(() => {
-    setIsRunning(true);
-  }, []);
-
-  const reset = useCallback(() => {
-    setRemaining(duration);
-    setIsRunning(false);
-    setIsComplete(false);
-  }, [duration]);
-
-  return {
-    remaining,
-    isRunning,
-    isComplete,
-    start,
-    pause,
-    resume,
-    reset,
-  };
 }

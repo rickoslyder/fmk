@@ -2,13 +2,14 @@
 
 import { useEffect, useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence } from "framer-motion";
 import { GameProvider, useGame } from "@/contexts/GameContext";
 import { PersonCard, AssignmentSlots, Timer, RoundSummary } from "@/components/game";
 import { Button } from "@/components/ui/button";
 import { LoadingScreen } from "@/components/shared/LoadingSpinner";
 import { usePreferences } from "@/lib/db/hooks";
 import { saveGameToHistory } from "@/lib/db/init";
+import { safeJsonParse } from "@/lib/core";
 import { useFeedback } from "@/hooks/useFeedback";
 import type { GameMode, TimerConfig, Assignment, Person, CustomPerson, Gender } from "@/types";
 import { Home, X } from "lucide-react";
@@ -40,16 +41,12 @@ function GameContent() {
     currentRound,
     selectedPerson,
     error,
-    remainingAssignments,
-    unassignedPeople,
     startGame,
     loadNextRound,
     selectPerson,
     assignPerson,
     replacePerson,
     completeRound,
-    nextRound,
-    endGame,
     reset,
     canContinue,
     canReplace,
@@ -82,13 +79,23 @@ function GameContent() {
 
   const currentPlayer = config?.players?.[currentPlayerIndex % (config?.players?.length || 1)];
 
-  // Load game config from sessionStorage
+  // Load game config from sessionStorage safely
   useEffect(() => {
     const stored = sessionStorage.getItem("fmk-game-config");
     if (stored) {
-      const parsed = JSON.parse(stored) as GameConfig;
-      setConfig(parsed);
       sessionStorage.removeItem("fmk-game-config");
+      const parsed = safeJsonParse<GameConfig>(stored);
+      if (
+        parsed.ok &&
+        parsed.value &&
+        typeof parsed.value === "object" &&
+        typeof parsed.value.categoryId === "string" &&
+        typeof parsed.value.categoryName === "string"
+      ) {
+        setConfig(parsed.value);
+      } else {
+        router.replace("/");
+      }
     } else if (status === "idle") {
       // No config, go back to home
       router.replace("/");

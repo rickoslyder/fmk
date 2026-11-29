@@ -1,80 +1,113 @@
 /**
- * Wikipedia/Wikidata API client for fetching person images
- * Used as fallback when TMDB doesn't have an image
+ * Wikipedia/Wikidata API client for fetching person images.
+ * All network I/O goes through the Layer-0 HTTP primitive and validates
+ * returned image URLs against the canonical image proxy host allowlist.
  */
 
+import { fetchExternalJson, validateExternalUrl } from "@/lib/core";
+
 const WIKIPEDIA_API_URL = "https://en.wikipedia.org/w/api.php";
+const WIKIDATA_SPARQL_URL = "https://query.wikidata.org/sparql";
+const WIKIDATA_ID_RE = /^Q[1-9]\d{0,15}$/;
 
 /** Wikipedia page image response */
 interface WikipediaImageResponse {
   query?: {
-    pages?: Record<string, {
-      pageid: number;
-      title: string;
-      original?: {
-        source: string;
-        width: number;
-        height: number;
-      };
-      thumbnail?: {
-        source: string;
-        width: number;
-        height: number;
+    pages?: Record<
+      string,
+      {
+        pageid: number;
+        title: string;
+        original?: {
+          source: string;
+          width: number;
+          height: number;
+        };
+        thumbnail?: {
+          source: string;
+          width: number;
+          height: number;
+        };
+      }
+    >;
+  };
+}
+
+interface WikidataSparqlResponse {
+  results?: {
+    bindings?: Array<{
+      image?: {
+        value?: string;
       };
     }>;
   };
 }
 
+function validateProxyableImageUrl(candidate: string | undefined): string | null {
+  if (!candidate) return null;
+  const check = validateExternalUrl(candidate, "image-proxy");
+  return check.ok ? check.url.toString() : null;
+}
+
 /**
  * Get image URL from Wikipedia for a person
  */
-export async function getWikipediaImage(name: string): Promise<string | null> {
+export async function getWikipediaImage(
+  name: string,
+  signal?: AbortSignal
+): Promise<string | null> {
+  if (typeof name !== "string" || name.trim().length === 0) {
+    return null;
+  }
+
   try {
     const url = new URL(WIKIPEDIA_API_URL);
     url.searchParams.set("action", "query");
-    url.searchParams.set("titles", name);
+    url.searchParams.set("titles", name.trim());
     url.searchParams.set("prop", "pageimages");
     url.searchParams.set("format", "json");
     url.searchParams.set("pithumbsize", "400");
     url.searchParams.set("pilicense", "any");
     url.searchParams.set("origin", "*");
 
-    const response = await fetch(url.toString());
-    if (!response.ok) {
-      console.error("Wikipedia API failed:", response.status);
+    const data = await fetchExternalJson<WikipediaImageResponse>(
+      url.toString(),
+      { signal }
+    );
+
+    if (!data?.query?.pages || typeof data.query.pages !== "object") {
       return null;
     }
 
-    const data: WikipediaImageResponse = await response.json();
-
-    if (!data.query?.pages) return null;
-
-    // Get the first page result
     const pages = Object.values(data.query.pages);
     if (pages.length === 0) return null;
 
     const page = pages[0];
 
-    // Prefer original, fallback to thumbnail
-    if (page.original?.source) {
-      return page.original.source;
-    }
-    if (page.thumbnail?.source) {
-      return page.thumbnail.source;
-    }
+    const original = validateProxyableImageUrl(page?.original?.source);
+    if (original) return original;
+
+    const thumbnail = validateProxyableImageUrl(page?.thumbnail?.source);
+    if (thumbnail) return thumbnail;
 
     return null;
-  } catch (error) {
-    console.error("Wikipedia image fetch error:", error);
+  } catch {
     return null;
   }
 }
 
 /**
- * Get image URL from Wikidata SPARQL endpoint
- * More reliable for some celebrities
+ * Get image URL from Wikidata SPARQL endpoint.
+ * Strictly validates wikidataId against /^Q[1-9]\d{0,15}$/ to prevent SPARQL injection.
  */
-export async function getWikidataImage(wikidataId: string): Promise<string | null> {
+export async function getWikidataImage(
+  wikidataId: string,
+  signal?: AbortSignal
+): Promise<string | null> {
+  if (typeof wikidataId !== "string" || !WIKIDATA_ID_RE.test(wikidataId)) {
+    return null;
+  }
+
   try {
     const sparqlQuery = `
       SELECT ?image WHERE {
@@ -83,31 +116,23 @@ export async function getWikidataImage(wikidataId: string): Promise<string | nul
       LIMIT 1
     `;
 
-    const url = new URL("https://query.wikidata.org/sparql");
+    const url = new URL(WIKIDATA_SPARQL_URL);
     url.searchParams.set("query", sparqlQuery);
     url.searchParams.set("format", "json");
 
-    const response = await fetch(url.toString(), {
-      headers: {
-        "Accept": "application/sparql-results+json",
-        "User-Agent": "FMK-Game/1.0",
-      },
-    });
+    const data = await fetchExternalJson<WikidataSparqlResponse>(
+      url.toString(),
+      {
+        signal,
+        headers: {
+          Accept: "application/sparql-results+json",
+        },
+      }
+    );
 
-    if (!response.ok) {
-      console.error("Wikidata SPARQL failed:", response.status);
-      return null;
-    }
-
-    const data = await response.json();
-
-    if (data.results?.bindings?.length > 0) {
-      return data.results.bindings[0].image?.value || null;
-    }
-
-    return null;
-  } catch (error) {
-    console.error("Wikidata image fetch error:", error);
+    const candidate = data?.results?.bindings?.[0]?.image?.value;
+    return validateProxyableImageUrl(candidate);
+  } catch {
     return null;
   }
 }
