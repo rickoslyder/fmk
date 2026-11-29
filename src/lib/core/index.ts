@@ -12,6 +12,7 @@ export {
 export {
   HttpPrimitiveError,
   createTimedAbortSignal,
+  matchesRasterImageMagicBytes,
   readStreamWithByteCap,
   fetchExternalBytes,
   fetchExternalJson,

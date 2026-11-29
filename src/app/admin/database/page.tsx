@@ -3,9 +3,14 @@
 import { useEffect, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { db } from "@/lib/db";
-import { reseedCategories } from "@/lib/db/seed";
-import { safeJsonParse } from "@/lib/core";
+import {
+  db,
+  isBackupFileSizeAllowed,
+  parseAndValidateBackupJson,
+  resetPreferencesInitializer,
+} from "@/lib/db";
+import { reseedCategories, resetSeedInitializer } from "@/lib/db/seed";
+import { SECURITY_LIMITS } from "@/lib/state";
 import {
   Download,
   Upload,
@@ -117,16 +122,19 @@ export default function DatabasePage() {
     if (!file) return;
 
     try {
-      const text = await file.text();
-      const parsed = safeJsonParse<Record<string, unknown>>(text);
-      if (!parsed.ok || typeof parsed.value !== "object" || parsed.value === null) {
-        throw new Error("Invalid backup file format");
+      if (!isBackupFileSizeAllowed(file.size)) {
+        const maxMiB = Math.round(
+          SECURITY_LIMITS.MAX_BACKUP_IMPORT_BYTES / (1024 * 1024)
+        );
+        throw new Error(`Backup file exceeds maximum allowed size (${maxMiB} MiB)`);
       }
-      const data = parsed.value;
 
-      if (!data.version || typeof data.exportedAt !== "string") {
-        throw new Error("Invalid backup file format");
+      const text = await file.text();
+      const validated = parseAndValidateBackupJson(text);
+      if (!validated.ok) {
+        throw new Error(validated.error);
       }
+      const data = validated.data;
 
       setProcessing(true);
 
@@ -142,37 +150,44 @@ export default function DatabasePage() {
           db.gameHistory,
         ],
         async () => {
-          if (Array.isArray(data.preferences) && data.preferences.length) {
+          if (data.preferences && data.preferences.length > 0) {
             await db.preferences.clear();
-            await db.preferences.bulkPut(data.preferences as Parameters<typeof db.preferences.bulkPut>[0]);
+            await db.preferences.bulkPut(data.preferences);
           }
 
-          if (Array.isArray(data.people) && data.people.length) {
+          if (data.people && data.people.length > 0) {
             await db.people.clear();
-            await db.people.bulkPut(data.people as Parameters<typeof db.people.bulkPut>[0]);
+            await db.people.bulkPut(data.people);
           }
 
-          if (Array.isArray(data.customPeople) && data.customPeople.length) {
+          if (data.customPeople && data.customPeople.length > 0) {
             await db.customPeople.clear();
-            await db.customPeople.bulkPut(data.customPeople as Parameters<typeof db.customPeople.bulkPut>[0]);
+            await db.customPeople.bulkPut(data.customPeople);
           }
 
-          if (Array.isArray(data.customCategories) && data.customCategories.length) {
+          if (data.customCategories && data.customCategories.length > 0) {
             await db.customCategories.clear();
-            await db.customCategories.bulkPut(data.customCategories as Parameters<typeof db.customCategories.bulkPut>[0]);
+            await db.customCategories.bulkPut(data.customCategories);
           }
 
-          if (Array.isArray(data.customLists) && data.customLists.length) {
+          if (data.customLists && data.customLists.length > 0) {
             await db.customLists.clear();
-            await db.customLists.bulkPut(data.customLists as Parameters<typeof db.customLists.bulkPut>[0]);
+            await db.customLists.bulkPut(data.customLists);
           }
 
-          if (Array.isArray(data.gameHistory) && data.gameHistory.length) {
+          if (data.gameHistory && data.gameHistory.length > 0) {
             await db.gameHistory.clear();
-            await db.gameHistory.bulkPut(data.gameHistory as Parameters<typeof db.gameHistory.bulkPut>[0]);
+            await db.gameHistory.bulkPut(data.gameHistory);
           }
         }
       );
+
+      if (data.preferences && data.preferences.length > 0) {
+        resetPreferencesInitializer();
+      }
+      if (data.people && data.people.length > 0) {
+        resetSeedInitializer();
+      }
 
       await loadTableInfo();
       setMessage({
@@ -181,7 +196,9 @@ export default function DatabasePage() {
       });
     } catch (error) {
       console.error("Import failed:", error);
-      setMessage({ type: "error", text: "Failed to import: Invalid file" });
+      const errMsg =
+        error instanceof Error ? error.message : "Invalid file";
+      setMessage({ type: "error", text: `Failed to import: ${errMsg}` });
     } finally {
       setProcessing(false);
       e.target.value = "";
@@ -195,13 +212,32 @@ export default function DatabasePage() {
     try {
       switch (action) {
         case "reset":
-          // Clear user data but keep seeded data
-          await db.preferences.clear();
-          await db.customPeople.clear();
-          await db.customCategories.clear();
-          await db.customLists.clear();
-          await db.gameHistory.clear();
-          await db.cachedImages.clear();
+          // Clear all user data atomically while preserving pre-built seeded people
+          resetPreferencesInitializer();
+          await db.transaction(
+            "rw",
+            [
+              db.preferences,
+              db.customPeople,
+              db.customCategories,
+              db.customLists,
+              db.gameHistory,
+              db.cachedImages,
+              db.dailyChallenges,
+              db.savedPlayers,
+            ],
+            async () => {
+              await db.preferences.clear();
+              await db.customPeople.clear();
+              await db.customCategories.clear();
+              await db.customLists.clear();
+              await db.gameHistory.clear();
+              await db.cachedImages.clear();
+              await db.dailyChallenges.clear();
+              await db.savedPlayers.clear();
+            }
+          );
+          resetPreferencesInitializer();
           setMessage({ type: "success", text: "User data cleared" });
           break;
 

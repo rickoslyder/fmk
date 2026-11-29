@@ -89,6 +89,9 @@ function generateLeanSource() {
     return `  | .${apiErrorCtor(code)} => ${status}`;
   }).join("\n");
 
+  const roundStartList = gameMachine.ROUND_START_ALLOWED_PHASES.map(
+    (p) => `.${gamePhaseCtor(p)}`
+  ).join(", ");
   const roundMutationList = gameMachine.ROUND_MUTATION_ALLOWED_PHASES.map(
     (p) => `.${gamePhaseCtor(p)}`
   ).join(", ");
@@ -129,8 +132,12 @@ ${buildTransitionFunction(
     gamePhaseCtor
   )}
 
+def roundStartAllowedPhases : List GamePhase := [${roundStartList}]
 def roundMutationAllowedPhases : List GamePhase := [${roundMutationList}]
 def roundCompleteAllowedPhases : List GamePhase := [${roundCompleteList}]
+
+def canStartRoundPhase (phase : GamePhase) : Bool :=
+  phase ∈ roundStartAllowedPhases
 
 def canMutateActiveRound (phase : GamePhase) : Bool :=
   phase ∈ roundMutationAllowedPhases
@@ -164,6 +171,7 @@ def externalJsonMaxBytes : Nat := ${L.EXTERNAL_JSON_MAX_BYTES}
 def aiRequestMaxBytes : Nat := ${L.AI_REQUEST_MAX_BYTES}
 def sharePayloadMaxBytes : Nat := ${L.SHARE_PAYLOAD_MAX_BYTES}
 def maxCachedImageBytes : Nat := ${L.MAX_CACHED_IMAGE_BYTES}
+def maxBackupImportBytes : Nat := ${L.MAX_BACKUP_IMPORT_BYTES}
 def httpDefaultTimeoutMs : Nat := ${L.HTTP_DEFAULT_TIMEOUT_MS}
 def aiRequestTimeoutMs : Nat := ${L.AI_REQUEST_TIMEOUT_MS}
 def aiPromptMinLength : Nat := ${L.AI_PROMPT_MIN_LENGTH}

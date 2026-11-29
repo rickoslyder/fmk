@@ -28,7 +28,8 @@ export async function POST(request: NextRequest) {
   try {
     const rawBody = await readBoundedJsonBody(
       request,
-      SECURITY_LIMITS.AI_REQUEST_MAX_BYTES
+      SECURITY_LIMITS.AI_REQUEST_MAX_BYTES,
+      timed.signal
     );
 
     const validated = validateGenerateRequest(rawBody);

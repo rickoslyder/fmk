@@ -73,6 +73,12 @@ CASES: tuple[TlaCheckCase, ...] = (
         expect_rc=12,
         expected_violated_invariant="CommittedRoundsValidBijection",
     ),
+    TlaCheckCase(
+        spec="GameRoundBijection.tla",
+        cfg="GameRoundBijection_BuggyOverwriteActiveRound.cfg",
+        expect_rc=12,
+        expected_violated_invariant="NoUncommittedRoundOverwrite",
+    ),
     # Spec 2: ImageRefetchAndDbInit
     TlaCheckCase(
         spec="ImageRefetchAndDbInit.tla",
@@ -80,6 +86,7 @@ CASES: tuple[TlaCheckCase, ...] = (
         expect_rc=0,
         expected_actions=(
             "DbStartOrJoin",
+            "DbReset",
             "DbSeedCommit",
             "DbSeedFail",
             "StartImageFetch",
@@ -94,6 +101,12 @@ CASES: tuple[TlaCheckCase, ...] = (
         cfg="ImageRefetchAndDbInit_BuggyConcurrentSeed.cfg",
         expect_rc=12,
         expected_violated_invariant="SingleFlightSeedInvariant",
+    ),
+    TlaCheckCase(
+        spec="ImageRefetchAndDbInit.tla",
+        cfg="ImageRefetchAndDbInit_BuggyDbResetRace.cfg",
+        expect_rc=12,
+        expected_violated_invariant="DbResetEpochSafety",
     ),
     TlaCheckCase(
         spec="ImageRefetchAndDbInit.tla",

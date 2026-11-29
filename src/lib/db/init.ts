@@ -1,75 +1,13 @@
 import { db } from "./schema";
 import { DEFAULT_PREFERENCES } from "@/types";
+import type { DbInitState } from "@/lib/state";
 import {
-  canTransitionDbInitState,
-  type DbInitState,
-} from "@/lib/state";
+  createSingleFlightInitializer,
+  type SingleFlightInitializer,
+} from "./single-flight";
+import { resetSeedInitializer } from "./seed";
 
-export interface SingleFlightInitializer {
-  getState: () => DbInitState;
-  run: () => Promise<void>;
-  reset: () => void;
-}
-
-/**
- * Pure single-flight, idempotent initializer governed by canonical DB_INIT_TRANSITIONS.
- * Prevents React StrictMode double-mount races and concurrent duplicate writes.
- */
-export function createSingleFlightInitializer(
-  task: () => Promise<void>
-): SingleFlightInitializer {
-  let state: DbInitState = "uninitialized";
-  let inFlight: Promise<void> | null = null;
-
-  const transition = (next: DbInitState) => {
-    if (!canTransitionDbInitState(state, next)) {
-      throw new Error(`Invalid DB init state transition: ${state} -> ${next}`);
-    }
-    state = next;
-  };
-
-  const run = async (): Promise<void> => {
-    if (state === "ready") {
-      return;
-    }
-    if (inFlight !== null) {
-      return inFlight;
-    }
-
-    transition("initializing");
-    const promise = (async () => {
-      try {
-        await task();
-        transition("ready");
-      } catch (err) {
-        if (canTransitionDbInitState(state, "failed")) {
-          transition("failed");
-        }
-        throw err;
-      } finally {
-        inFlight = null;
-      }
-    })();
-
-    inFlight = promise;
-    return promise;
-  };
-
-  const reset = (): void => {
-    inFlight = null;
-    if (state !== "uninitialized" && canTransitionDbInitState(state, "uninitialized")) {
-      state = "uninitialized";
-    } else if (state === "initializing") {
-      state = "uninitialized";
-    }
-  };
-
-  return {
-    getState: () => state,
-    run,
-    reset,
-  };
-}
+export { createSingleFlightInitializer, type SingleFlightInitializer };
 
 const preferencesInitializer = createSingleFlightInitializer(async () => {
   await db.transaction("rw", db.preferences, async () => {
@@ -92,6 +30,10 @@ export async function initializeDatabase(): Promise<void> {
 
 export function getDatabaseInitState(): DbInitState {
   return preferencesInitializer.getState();
+}
+
+export function resetPreferencesInitializer(): void {
+  preferencesInitializer.reset();
 }
 
 /**
@@ -118,9 +60,12 @@ export async function completeOnboarding(): Promise<void> {
 }
 
 /**
- * Clear all user data (including savedPlayers) atomically.
+ * Clear all user and seeded data (including savedPlayers) atomically and reset
+ * both preferences and seed single-flight initializers so subsequent re-init runs cleanly.
  */
 export async function clearAllData(): Promise<void> {
+  preferencesInitializer.reset();
+  resetSeedInitializer();
   await db.transaction(
     "rw",
     [
@@ -147,6 +92,7 @@ export async function clearAllData(): Promise<void> {
     }
   );
   preferencesInitializer.reset();
+  resetSeedInitializer();
 }
 
 /**

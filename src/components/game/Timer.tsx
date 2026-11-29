@@ -36,16 +36,19 @@ export function Timer({
     completedRef.current = false;
   }, [safeDuration]);
 
-  // Run single stable 1-second interval without side effects in state updater
+  const isFinished = remaining === 0;
+
+  // Run single stable 1-second interval without side effects in state updater;
+  // automatically stops as soon as remaining reaches 0.
   useEffect(() => {
-    if (isPaused || completedRef.current) return;
+    if (isPaused || isFinished) return;
 
     const interval = setInterval(() => {
       setRemaining((prev) => (prev <= 1 ? 0 : prev - 1));
     }, 1000);
 
     return () => clearInterval(interval);
-  }, [isPaused, safeDuration]);
+  }, [isPaused, isFinished, safeDuration]);
 
   // Emit tick/complete side effects outside state updater (React 19 StrictMode safe)
   useEffect(() => {

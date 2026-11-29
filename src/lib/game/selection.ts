@@ -19,8 +19,18 @@ export function filterPeople<T extends Person | CustomPerson>(
 ): T[] {
   const currentYear = new Date().getFullYear();
   const [minAge, maxAge] = options.ageRange;
+  const seenIds = new Set<string>();
 
   return people.filter((person) => {
+    if (typeof person.id !== "string" || person.id.trim().length === 0) {
+      return false;
+    }
+
+    // Deduplicate candidates by ID so duplicate entries never inflate counts or produce invalid rounds
+    if (seenIds.has(person.id)) {
+      return false;
+    }
+
     // Exclude already used
     if (options.excludeIds.has(person.id)) {
       return false;
@@ -39,6 +49,7 @@ export function filterPeople<T extends Person | CustomPerson>(
       }
     }
 
+    seenIds.add(person.id);
     return true;
   });
 }

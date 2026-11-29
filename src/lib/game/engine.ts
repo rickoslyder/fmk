@@ -15,6 +15,7 @@ import {
   canCompleteRoundPhase,
   canMutateActiveRound,
   canReplacePersonInRound,
+  canStartRoundPhase,
   canTransitionGamePhase,
   hasThreeDistinctPeople,
   isValidRoundBijection,
@@ -106,7 +107,10 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       if (!state.session) {
         return { ...state, error: "No active session" };
       }
-      if (!canTransitionGamePhase(state.status, "playing")) {
+      if (
+        !canStartRoundPhase(state.status) ||
+        !canTransitionGamePhase(state.status, "playing")
+      ) {
         return {
           ...state,
           error: `Cannot start a round from ${state.status} state`,
@@ -203,7 +207,10 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       };
 
       const nextStatus = check.completesRound ? "reviewing" : "playing";
-      if (!canTransitionGamePhase(state.status, nextStatus)) {
+      if (
+        nextStatus !== state.status &&
+        !canTransitionGamePhase(state.status, nextStatus)
+      ) {
         return { ...state, error: "Invalid phase transition" };
       }
 
@@ -327,7 +334,19 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
     }
 
     case "NEXT_ROUND": {
-      if (!state.session || !canTransitionGamePhase(state.status, "selecting")) {
+      if (!state.session) {
+        return { ...state, error: "No active session" };
+      }
+      if (state.status === "reviewing") {
+        return {
+          ...state,
+          error: "Complete the current round before advancing to the next round",
+        };
+      }
+      if (
+        state.status !== "complete" ||
+        !canTransitionGamePhase(state.status, "selecting")
+      ) {
         return { ...state, error: "Cannot advance to next round from current state" };
       }
 

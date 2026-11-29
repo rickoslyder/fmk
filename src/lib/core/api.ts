@@ -32,9 +32,11 @@ export class ApiError extends Error {
  */
 export async function readBoundedJsonBody(
   request: Request,
-  maxBytes: number = SECURITY_LIMITS.AI_REQUEST_MAX_BYTES
+  maxBytes: number = SECURITY_LIMITS.AI_REQUEST_MAX_BYTES,
+  signal: AbortSignal | undefined = request.signal
 ): Promise<unknown> {
-  if (request.signal?.aborted) {
+  if (signal?.aborted) {
+    await request.body?.cancel().catch(() => undefined);
     throw new ApiError("CLIENT_ABORTED", "Request was cancelled");
   }
 
@@ -52,7 +54,7 @@ export async function readBoundedJsonBody(
 
   let bytes: Uint8Array;
   try {
-    bytes = await readStreamWithByteCap(request.body, maxBytes, request.signal);
+    bytes = await readStreamWithByteCap(request.body, maxBytes, signal);
   } catch (err) {
     if (err instanceof HttpPrimitiveError) {
       if (err.code === "PAYLOAD_TOO_LARGE") {
@@ -66,7 +68,7 @@ export async function readBoundedJsonBody(
       }
     }
     if (
-      request.signal?.aborted ||
+      signal?.aborted ||
       (err instanceof Error && err.name === "AbortError")
     ) {
       throw new ApiError("CLIENT_ABORTED", "Request was cancelled");
@@ -104,10 +106,16 @@ export function classifyApiError(
   options: { signal?: AbortSignal; didTimeout?: boolean } = {}
 ): ApiError {
   if (error instanceof ApiError) {
+    if (error.code === "CLIENT_ABORTED" && options.didTimeout) {
+      return new ApiError("UPSTREAM_TIMEOUT", "Upstream service timed out");
+    }
     return error;
   }
 
   if (error instanceof HttpPrimitiveError) {
+    if (error.code === "CLIENT_ABORTED" && options.didTimeout) {
+      return new ApiError("UPSTREAM_TIMEOUT", "Upstream service timed out");
+    }
     return new ApiError(error.code, error.message);
   }
 

@@ -19,7 +19,8 @@ const PROXY_ERROR_HEADERS = {
 /**
  * Hardened image proxy endpoint.
  * Enforces HTTPS-only, default port, exact host allowlist, manual redirects (rejected),
- * raster-only MIME allowlist (blocking SVG/HTML XSS), streaming byte cap, and sandboxed headers.
+ * raster-only MIME allowlist + binary magic-byte & non-empty verification (blocking
+ * SVG/HTML XSS and MIME spoofing), streaming byte cap, and sandboxed headers.
  */
 export async function GET(request: NextRequest) {
   const url = request.nextUrl.searchParams.get("url");
@@ -39,6 +40,13 @@ export async function GET(request: NextRequest) {
       signal: request.signal,
       requireRasterImageMime: true,
     });
+
+    if (result.bytes.byteLength === 0) {
+      return apiErrorResponse(
+        new ApiError("UNSUPPORTED_MEDIA_TYPE", "Image response body is empty"),
+        PROXY_ERROR_HEADERS
+      );
+    }
 
     const base64 = Buffer.from(result.bytes).toString("base64");
     const dataUrl = `data:${result.contentType};base64,${base64}`;

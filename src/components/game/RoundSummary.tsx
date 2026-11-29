@@ -45,8 +45,13 @@ export function RoundSummary({
   const [shareStatus, setShareStatus] = useState<"idle" | "shared" | "copied">(
     "idle"
   );
+  const [isAdvancing, setIsAdvancing] = useState(false);
   const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
+
+  useEffect(() => {
+    setIsAdvancing(false);
+  }, [round.id]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -79,6 +84,12 @@ export function RoundSummary({
         }
       }, 2000);
     }
+  };
+
+  const handleNextClick = () => {
+    if (isAdvancing) return;
+    setIsAdvancing(true);
+    onNextRound();
   };
 
   return (
@@ -132,7 +143,12 @@ export function RoundSummary({
       {/* Actions */}
       <div className="flex flex-col gap-3">
         {canContinue ? (
-          <Button onClick={onNextRound} size="touch-lg" className="w-full">
+          <Button
+            onClick={handleNextClick}
+            disabled={isAdvancing}
+            size="touch-lg"
+            className="w-full"
+          >
             {nextPlayerName ? `${nextPlayerName}'s Turn` : "Next Round"}
             <ArrowRight className="h-5 w-5 ml-2" />
           </Button>

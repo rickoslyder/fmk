@@ -31,10 +31,14 @@ export const GAME_PHASE_TRANSITIONS: Readonly<
   idle: ["setup", "selecting", "idle"],
   setup: ["selecting", "idle"],
   selecting: ["playing", "complete", "idle"],
-  playing: ["playing", "reviewing", "complete", "idle"],
+  playing: ["reviewing", "complete", "idle"],
   reviewing: ["selecting", "complete", "idle"],
   complete: ["selecting", "idle"],
 } as const;
+
+export const ROUND_START_ALLOWED_PHASES: readonly GamePhase[] = [
+  "selecting",
+] as const;
 
 export const ROUND_MUTATION_ALLOWED_PHASES: readonly GamePhase[] = [
   "playing",
@@ -53,6 +57,10 @@ export function canTransitionGamePhase(from: GamePhase, to: GamePhase): boolean 
     return false;
   }
   return GAME_PHASE_TRANSITIONS[from].includes(to);
+}
+
+export function canStartRoundPhase(phase: GamePhase): boolean {
+  return ROUND_START_ALLOWED_PHASES.includes(phase);
 }
 
 export function canMutateActiveRound(phase: GamePhase): boolean {

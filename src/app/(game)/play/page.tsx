@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { AnimatePresence } from "framer-motion";
 import { GameProvider, useGame } from "@/contexts/GameContext";
@@ -53,7 +53,10 @@ function GameContent() {
   } = useGame();
 
   const [config, setConfig] = useState<GameConfig | null>(null);
-  const [currentPlayerIndex, setCurrentPlayerIndex] = useState(0);
+  const advancingRoundIdRef = useRef<string | null>(null);
+
+  // Derive current player turn directly from canonical session.currentRoundIndex
+  const currentPlayerIndex = session?.currentRoundIndex ?? 0;
 
   // Get current player settings
   const getCurrentPlayerSettings = useCallback((): { genderFilter: Gender[]; ageRange: [number, number] } => {
@@ -121,13 +124,13 @@ function GameContent() {
     }
   }, [config, status, preferences, startGame]);
 
-  // Load first round when game is started
+  // Load next round when game is selecting and no terminal selection error is present
   useEffect(() => {
-    if (status === "selecting" && preferences) {
+    if (status === "selecting" && preferences && !error) {
       const settings = getCurrentPlayerSettings();
       loadNextRound(settings.genderFilter, settings.ageRange);
     }
-  }, [status, preferences, loadNextRound, getCurrentPlayerSettings]);
+  }, [status, preferences, error, loadNextRound, getCurrentPlayerSettings]);
 
   const handleAssign = (assignment: Assignment) => {
     if (selectedPerson) {
@@ -148,12 +151,15 @@ function GameContent() {
   };
 
   const handleNextRound = () => {
+    if (status !== "reviewing" || !currentRound) {
+      return;
+    }
+    if (advancingRoundIdRef.current === currentRound.id) {
+      return;
+    }
+    advancingRoundIdRef.current = currentRound.id;
     completeRound();
     feedback("success");
-    // Advance to next player in pass-and-play mode
-    if (config?.mode === "pass-and-play" && config.players && config.players.length > 0) {
-      setCurrentPlayerIndex((prev) => prev + 1);
-    }
   };
 
   const handleEndGame = async () => {
@@ -195,6 +201,20 @@ function GameContent() {
 
   // Selecting state (loading next round)
   if (status === "selecting" && !currentRound) {
+    if (error) {
+      return (
+        <div className="flex flex-col items-center justify-center min-h-[60vh] p-4 text-center">
+          <h2 className="text-xl font-bold mb-2">Unable to Load Round</h2>
+          <p className="text-muted-foreground mb-6">{error}</p>
+          <Link href="/">
+            <Button size="touch-lg">
+              <Home className="h-5 w-5 mr-2" />
+              Back to Home
+            </Button>
+          </Link>
+        </div>
+      );
+    }
     return <LoadingScreen message="Loading round..." />;
   }
 

@@ -1,7 +1,8 @@
 import { db } from "./schema";
-import { createSingleFlightInitializer } from "./init";
+import { createSingleFlightInitializer } from "./single-flight";
 import { CATEGORIES_DATA } from "@/data/categories";
 import { createNullProtoRecord } from "@/lib/core";
+import type { DbInitState } from "@/lib/state";
 import type { Person } from "@/types";
 
 /**
@@ -51,6 +52,14 @@ export async function seedCategories(): Promise<void> {
   return seedInitializer.run();
 }
 
+export function getSeedInitState(): DbInitState {
+  return seedInitializer.getState();
+}
+
+export function resetSeedInitializer(): void {
+  seedInitializer.reset();
+}
+
 /**
  * Check if database has been seeded
  */
@@ -77,6 +86,7 @@ export async function getSeededStats(): Promise<{
  * Atomically reseed the database (clear and bulkPut inside a single transaction).
  */
 export async function reseedCategories(): Promise<void> {
+  seedInitializer.reset();
   const allPeople = buildSeedPeople();
   await db.transaction("rw", db.people, async () => {
     await db.people.clear();

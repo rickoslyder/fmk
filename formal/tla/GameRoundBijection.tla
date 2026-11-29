@@ -7,16 +7,18 @@ CONSTANTS
   MaxRounds,                        \* Bound on completed rounds for finite TLC state space
   AllowBugDuplicatePersonAssign,    \* Bug toggle: skip person-already-assigned check
   AllowBugStaleReplaceAssignment,   \* Bug toggle: skip pruning replaced person's assignment
-  AllowBugCompleteIncompleteRound   \* Bug toggle: allow completing round before 3 assignments
+  AllowBugCompleteIncompleteRound,  \* Bug toggle: allow completing round before 3 assignments
+  AllowBugOverwriteActiveRound      \* Bug toggle: allow SET_ROUND_PEOPLE during "playing" phase
 
 VARIABLES
   phase,            \* "idle" | "selecting" | "playing" | "reviewing" | "complete"
   roundPeople,      \* <<>> or 3-tuple of People
   assignPairs,      \* Subset of (People \X Slots) representing active round assignments
   usedIds,          \* Subset of People used in this session
-  committedRounds   \* Sequence of committed round records [people |-> ..., assign |-> ...]
+  committedRounds,  \* Sequence of committed round records [people |-> ..., assign |-> ...]
+  roundsLoaded      \* Count of SET_ROUND_PEOPLE transitions in current session
 
-vars == <<phase, roundPeople, assignPairs, usedIds, committedRounds>>
+vars == <<phase, roundPeople, assignPairs, usedIds, committedRounds, roundsLoaded>>
 
 ActivePeopleSet ==
   IF Len(roundPeople) = 3
@@ -41,6 +43,7 @@ TypeOK ==
   /\ assignPairs \subseteq (People \X Slots)
   /\ usedIds \subseteq People
   /\ Len(committedRounds) <= MaxRounds
+  /\ roundsLoaded \in 0..(MaxRounds + 2)
 
 Init ==
   /\ phase = "idle"
@@ -48,6 +51,7 @@ Init ==
   /\ assignPairs = {}
   /\ usedIds = {}
   /\ committedRounds = <<>>
+  /\ roundsLoaded = 0
 
 StartGame ==
   /\ phase = "idle"
@@ -56,16 +60,19 @@ StartGame ==
   /\ assignPairs' = {}
   /\ usedIds' = {}
   /\ committedRounds' = <<>>
+  /\ roundsLoaded' = 0
 
 LoadRound ==
-  /\ phase = "selecting"
+  /\ (phase = "selecting" \/ (AllowBugOverwriteActiveRound /\ phase = "playing"))
   /\ Len(committedRounds) < MaxRounds
+  /\ roundsLoaded < MaxRounds + 2
   /\ \E p1, p2, p3 \in (People \ usedIds) :
        /\ p1 # p2 /\ p2 # p3 /\ p1 # p3
        /\ roundPeople' = <<p1, p2, p3>>
        /\ usedIds' = usedIds \cup {p1, p2, p3}
        /\ assignPairs' = {}
        /\ phase' = "playing"
+       /\ roundsLoaded' = roundsLoaded + 1
        /\ UNCHANGED committedRounds
 
 AssignSlot ==
@@ -81,7 +88,7 @@ AssignSlot ==
          /\ (AllowBugDuplicatePersonAssign \/ ~personAlreadyAssigned)
          /\ assignPairs' = nextPairs
          /\ phase' = IF Cardinality(nextPairs) = 3 THEN "reviewing" ELSE "playing"
-         /\ UNCHANGED <<roundPeople, usedIds, committedRounds>>
+         /\ UNCHANGED <<roundPeople, usedIds, committedRounds, roundsLoaded>>
 
 ReplacePerson ==
   /\ phase = "playing"
@@ -94,7 +101,7 @@ ReplacePerson ==
          /\ roundPeople' = nextPeople
          /\ assignPairs' = IF AllowBugStaleReplaceAssignment THEN assignPairs ELSE prunedPairs
          /\ usedIds' = usedIds \cup {newP}
-         /\ UNCHANGED <<phase, committedRounds>>
+         /\ UNCHANGED <<phase, committedRounds, roundsLoaded>>
 
 CompleteRound ==
   /\ Len(committedRounds) < MaxRounds
@@ -104,14 +111,14 @@ CompleteRound ==
   /\ phase' = "selecting"
   /\ roundPeople' = <<>>
   /\ assignPairs' = {}
-  /\ UNCHANGED usedIds
+  /\ UNCHANGED <<usedIds, roundsLoaded>>
 
 EndGame ==
   /\ phase \in {"selecting", "playing", "reviewing"}
   /\ phase' = "complete"
   /\ roundPeople' = <<>>
   /\ assignPairs' = {}
-  /\ UNCHANGED <<usedIds, committedRounds>>
+  /\ UNCHANGED <<usedIds, committedRounds, roundsLoaded>>
 
 ResetGame ==
   /\ phase = "complete"
@@ -120,6 +127,7 @@ ResetGame ==
   /\ assignPairs' = {}
   /\ usedIds' = {}
   /\ committedRounds' = <<>>
+  /\ roundsLoaded' = 0
 
 Next ==
   \/ StartGame
@@ -162,5 +170,10 @@ CommittedRoundsValidBijection ==
   /\ (phase = "reviewing" => IsBijection(roundPeople, assignPairs))
   /\ \A i \in 1..Len(committedRounds) :
        IsBijection(committedRounds[i].people, committedRounds[i].assign)
+
+\* 6. SET_ROUND_PEOPLE must never overwrite an active playing round or silently burn pool entries.
+NoUncommittedRoundOverwrite ==
+  /\ (phase = "selecting" => roundsLoaded = Len(committedRounds))
+  /\ (phase \in {"playing", "reviewing"} => roundsLoaded = Len(committedRounds) + 1)
 
 =============================================================================

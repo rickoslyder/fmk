@@ -14,6 +14,19 @@ interface UsePersonImageResult {
 }
 
 /**
+ * Pure single-hop transition resolver strictly enforcing canonical IMAGE_FETCH_TRANSITIONS.
+ * Rejects forbidden direct jumps (e.g. loaded -> error or error -> loaded) with no
+ * implicit two-hop bypass.
+ */
+export function resolveNextImageFetchStatus(
+  current: ImageFetchStatus,
+  next: ImageFetchStatus
+): ImageFetchStatus {
+  if (current === next) return current;
+  return canTransitionImageFetchState(current, next) ? next : current;
+}
+
+/**
  * Hook to fetch and cache a person's image with monotonic generation guard
  * and AbortController cancellation to eliminate stale-response clobbering.
  */
@@ -31,17 +44,10 @@ export function usePersonImage(
 
   const setSafeStatus = useCallback((next: ImageFetchStatus) => {
     const current = statusRef.current;
-    if (current === next) return;
-    if (canTransitionImageFetchState(current, next)) {
-      statusRef.current = next;
-      setStatus(next);
-    } else if (
-      canTransitionImageFetchState(current, "idle") &&
-      canTransitionImageFetchState("idle", next)
-    ) {
-      statusRef.current = next;
-      setStatus(next);
-    }
+    const resolved = resolveNextImageFetchStatus(current, next);
+    if (resolved === current) return;
+    statusRef.current = resolved;
+    setStatus(resolved);
   }, []);
 
   const runFetch = useCallback(
@@ -58,6 +64,9 @@ export function usePersonImage(
       // Clear previous person's image immediately so stale avatars never flash
       setImageUrl(null);
       setError(null);
+
+      // Explicitly transition into "loading" (valid single-hop from idle, loaded, or error)
+      setSafeStatus("loading");
 
       // Custom people might have their own base64 image — validate strictly
       if ("imageBase64" in currentPerson && currentPerson.imageBase64) {
@@ -82,8 +91,6 @@ export function usePersonImage(
         setSafeStatus("error");
         return;
       }
-
-      setSafeStatus("loading");
 
       try {
         const result = await fetchPersonImage(currentPerson as Person, {
@@ -127,12 +134,14 @@ export function usePersonImage(
   useEffect(() => {
     const guard = new MonotonicRequestGuard();
     guardRef.current = guard;
+    setSafeStatus("idle");
     void runFetch(false);
 
     return () => {
       guard.dispose();
+      setSafeStatus("idle");
     };
-  }, [person.id, runFetch]);
+  }, [person.id, runFetch, setSafeStatus]);
 
   const refetch = useCallback(() => {
     void runFetch(true);

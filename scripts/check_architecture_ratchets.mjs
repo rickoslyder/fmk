@@ -46,6 +46,7 @@ export const EXPECTED_TLA_SHA256 =
 
 export const FORBIDDEN_LEAN_IDENTIFIERS = new Set([
   "sorry",
+  "admit",
   "axiom",
   "native_decide",
   "sorryAx",
@@ -54,6 +55,66 @@ export const FORBIDDEN_LEAN_IDENTIFIERS = new Set([
 ]);
 
 const GLOBAL_OBJECTS = new Set(["globalThis", "window", "self", "global"]);
+const DYNAMIC_CODE_NAMES = new Set(["eval", "Function"]);
+const DANGEROUS_DOM_SINKS = new Set([
+  "innerHTML",
+  "outerHTML",
+  "insertAdjacentHTML",
+]);
+const UNSAFE_URI_PREFIXES = [
+  "javascript:",
+  "vbscript:",
+  "data:image/svg+xml",
+  "data:text/html",
+  "data:application/javascript",
+  "data:text/javascript",
+  "data:application/xhtml+xml",
+];
+
+function unwrapExpr(expr) {
+  let cur = expr;
+  while (cur) {
+    if (
+      ts.isParenthesizedExpression(cur) ||
+      ts.isAsExpression(cur) ||
+      ts.isTypeAssertionExpression(cur) ||
+      ts.isNonNullExpression(cur) ||
+      ts.isSatisfiesExpression(cur)
+    ) {
+      cur = cur.expression;
+      continue;
+    }
+    break;
+  }
+  return cur;
+}
+
+function getStaticStringValue(expr) {
+  const inner = unwrapExpr(expr);
+  if (!inner) return null;
+  if (ts.isStringLiteral(inner) || ts.isNoSubstitutionTemplateLiteral(inner)) {
+    return inner.text;
+  }
+  return null;
+}
+
+function getStaticPropertyName(nameNode) {
+  if (!nameNode) return null;
+  if (ts.isIdentifier(nameNode)) return nameNode.text;
+  if (ts.isStringLiteral(nameNode) || ts.isNoSubstitutionTemplateLiteral(nameNode)) {
+    return nameNode.text;
+  }
+  if (ts.isComputedPropertyName(nameNode)) {
+    return getStaticStringValue(nameNode.expression);
+  }
+  return null;
+}
+
+function isUnsafeLiteralUri(raw) {
+  if (typeof raw !== "string") return false;
+  const normalized = raw.replace(/[\u0000-\u0020]+/g, "").toLowerCase();
+  return UNSAFE_URI_PREFIXES.some((prefix) => normalized.startsWith(prefix));
+}
 
 function getLineCol(sourceFile, pos) {
   const { line, character } = sourceFile.getLineAndCharacterOfPosition(pos);
@@ -94,7 +155,22 @@ function isDeclarationName(node) {
 }
 
 function isGlobalObjectExpr(expr) {
-  return ts.isIdentifier(expr) && GLOBAL_OBJECTS.has(expr.text);
+  const inner = unwrapExpr(expr);
+  return Boolean(inner && ts.isIdentifier(inner) && GLOBAL_OBJECTS.has(inner.text));
+}
+
+function isDocumentObjectExpr(expr) {
+  const inner = unwrapExpr(expr);
+  if (!inner) return false;
+  if (ts.isIdentifier(inner) && inner.text === "document") return true;
+  if (
+    ts.isPropertyAccessExpression(inner) &&
+    isGlobalObjectExpr(inner.expression) &&
+    inner.name.text === "document"
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -133,77 +209,188 @@ export function scanTypeScriptSource(code, relFilePath) {
       push("no-explicit-any", node, "Explicit `any` type is forbidden");
     }
 
-    // 2. Zero dangerouslySetInnerHTML
-    if (ts.isJsxAttribute(node) && node.name.getText(sourceFile) === "dangerouslySetInnerHTML") {
-      push("no-dangerous-sink", node, "dangerouslySetInnerHTML is forbidden");
+    // 2. Zero dangerouslySetInnerHTML, DOM HTML sinks, and unsafe literal JSX href/src
+    if (ts.isJsxAttribute(node)) {
+      const attrName = ts.isIdentifier(node.name)
+        ? node.name.text
+        : node.name.getText(sourceFile);
+      if (attrName === "dangerouslySetInnerHTML") {
+        push("no-dangerous-sink", node, "dangerouslySetInnerHTML is forbidden");
+      } else if ((attrName === "href" || attrName === "src") && node.initializer) {
+        let literalValue = null;
+        if (ts.isStringLiteral(node.initializer)) {
+          literalValue = node.initializer.text;
+        } else if (
+          ts.isJsxExpression(node.initializer) &&
+          node.initializer.expression
+        ) {
+          literalValue = getStaticStringValue(node.initializer.expression);
+        }
+        if (literalValue !== null && isUnsafeLiteralUri(literalValue)) {
+          push(
+            "no-dangerous-sink",
+            node,
+            `Unsafe literal JSX ${attrName} URI is forbidden`
+          );
+        }
+      }
     }
+
+    if (ts.isPropertyAssignment(node)) {
+      const propName = getStaticPropertyName(node.name);
+      if (propName === "dangerouslySetInnerHTML") {
+        push("no-dangerous-sink", node, "dangerouslySetInnerHTML is forbidden");
+      } else if (propName === "href" || propName === "src") {
+        const val = getStaticStringValue(node.initializer);
+        if (val !== null && isUnsafeLiteralUri(val)) {
+          push(
+            "no-dangerous-sink",
+            node,
+            `Unsafe literal ${propName} URI in object literal is forbidden`
+          );
+        }
+      }
+    }
+
     if (
-      (ts.isPropertyAssignment(node) || ts.isPropertyAccessExpression(node)) &&
-      node.name.getText(sourceFile) === "dangerouslySetInnerHTML"
+      ts.isShorthandPropertyAssignment(node) &&
+      node.name.text === "dangerouslySetInnerHTML"
     ) {
       push("no-dangerous-sink", node, "dangerouslySetInnerHTML is forbidden");
     }
 
-    // 3. Zero eval / Function constructor (including indirect `(0, eval)(...)` and aliases)
+    if (ts.isPropertyAccessExpression(node)) {
+      const prop = node.name.text;
+      if (prop === "dangerouslySetInnerHTML") {
+        push("no-dangerous-sink", node, "dangerouslySetInnerHTML is forbidden");
+      } else if (DANGEROUS_DOM_SINKS.has(prop)) {
+        push("no-dangerous-sink", node, `DOM HTML sink .${prop} is forbidden`);
+      } else if (
+        (prop === "write" || prop === "writeln") &&
+        isDocumentObjectExpr(node.expression)
+      ) {
+        push("no-dangerous-sink", node, `document.${prop}() is forbidden`);
+      }
+    }
+
+    if (ts.isElementAccessExpression(node)) {
+      const key = getStaticStringValue(node.argumentExpression);
+      if (key === "dangerouslySetInnerHTML") {
+        push("no-dangerous-sink", node, "dangerouslySetInnerHTML is forbidden");
+      } else if (key !== null && DANGEROUS_DOM_SINKS.has(key)) {
+        push("no-dangerous-sink", node, `DOM HTML sink ["${key}"] is forbidden`);
+      } else if (
+        (key === "write" || key === "writeln") &&
+        isDocumentObjectExpr(node.expression)
+      ) {
+        push("no-dangerous-sink", node, `document["${key}"]() is forbidden`);
+      }
+    }
+
+    // 3. Zero eval / Function constructor (calls, new, aliases, property/bracket access, destructuring)
     if (
       ts.isIdentifier(node) &&
-      node.text === "eval" &&
+      DYNAMIC_CODE_NAMES.has(node.text) &&
       !isPropertyOrTypeNamePosition(node) &&
       !isDeclarationName(node)
     ) {
-      push("no-dynamic-code", node, "Reference/call to eval is forbidden");
-    }
-
-    if (ts.isCallExpression(node)) {
-      let expr = node.expression;
-      while (ts.isParenthesizedExpression(expr)) {
-        expr = expr.expression;
-      }
-      if (ts.isIdentifier(expr) && (expr.text === "eval" || expr.text === "Function")) {
-        push("no-dynamic-code", node, `Call to ${expr.text}() is forbidden`);
-      } else if (
-        ts.isPropertyAccessExpression(expr) &&
-        isGlobalObjectExpr(expr.expression) &&
-        (expr.name.text === "eval" || expr.name.text === "Function")
-      ) {
-        push(
-          "no-dynamic-code",
-          node,
-          `Call to ${expr.expression.getText(sourceFile)}.${expr.name.text}() is forbidden`
-        );
-      } else if (
-        ts.isElementAccessExpression(expr) &&
-        isGlobalObjectExpr(expr.expression) &&
-        ts.isStringLiteralLike(expr.argumentExpression) &&
-        (expr.argumentExpression.text === "eval" || expr.argumentExpression.text === "Function")
-      ) {
-        push(
-          "no-dynamic-code",
-          node,
-          `Bracket call to ${expr.argumentExpression.text}() is forbidden`
-        );
+      const parent = node.parent;
+      const isBindingName = parent && ts.isBindingElement(parent) && parent.name === node;
+      if (!isBindingName) {
+        push("no-dynamic-code", node, `Reference/call to ${node.text} is forbidden`);
       }
     }
 
-    if (ts.isNewExpression(node)) {
-      let expr = node.expression;
-      while (ts.isParenthesizedExpression(expr)) {
-        expr = expr.expression;
+    if (
+      ts.isPropertyAccessExpression(node) &&
+      isGlobalObjectExpr(node.expression) &&
+      DYNAMIC_CODE_NAMES.has(node.name.text)
+    ) {
+      push(
+        "no-dynamic-code",
+        node,
+        `Access to ${node.expression.getText(sourceFile)}.${node.name.text} is forbidden`
+      );
+    }
+
+    if (
+      ts.isElementAccessExpression(node) &&
+      isGlobalObjectExpr(node.expression)
+    ) {
+      const key = getStaticStringValue(node.argumentExpression);
+      if (key !== null && DYNAMIC_CODE_NAMES.has(key)) {
+        push(
+          "no-dynamic-code",
+          node,
+          `Bracket access to ${node.expression.getText(sourceFile)}["${key}"] is forbidden`
+        );
       }
-      if (ts.isIdentifier(expr) && expr.text === "Function") {
-        push("no-dynamic-code", node, "new Function(...) is forbidden");
-      } else if (
-        ts.isPropertyAccessExpression(expr) &&
-        isGlobalObjectExpr(expr.expression) &&
-        expr.name.text === "Function"
-      ) {
-        push("no-dynamic-code", node, "new global.Function(...) is forbidden");
+    }
+
+    // Destructuring from globalThis / window / self / global (variable declarations)
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isObjectBindingPattern(node.name) &&
+      node.initializer &&
+      isGlobalObjectExpr(node.initializer)
+    ) {
+      for (const elem of node.name.elements) {
+        const propName = elem.propertyName
+          ? getStaticPropertyName(elem.propertyName)
+          : ts.isIdentifier(elem.name)
+            ? elem.name.text
+            : null;
+        if (propName !== null && DYNAMIC_CODE_NAMES.has(propName)) {
+          push(
+            "no-dynamic-code",
+            elem,
+            `Destructuring ${propName} from ${node.initializer.getText(sourceFile)} is forbidden`
+          );
+        }
+        if (!allowRawFetch && propName === "fetch") {
+          push(
+            "no-raw-fetch",
+            elem,
+            `Destructuring fetch from ${node.initializer.getText(sourceFile)} is forbidden outside ${SOLE_FETCH_OWNER_REL}`
+          );
+        }
+      }
+    }
+
+    // Assignment destructuring from globalThis / window / self / global: ({ fetch: f, eval: e } = globalThis)
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isObjectLiteralExpression(node.left) &&
+      isGlobalObjectExpr(node.right)
+    ) {
+      for (const prop of node.left.properties) {
+        const propName =
+          ts.isPropertyAssignment(prop)
+            ? getStaticPropertyName(prop.name)
+            : ts.isShorthandPropertyAssignment(prop)
+              ? prop.name.text
+              : null;
+        if (propName !== null && DYNAMIC_CODE_NAMES.has(propName)) {
+          push(
+            "no-dynamic-code",
+            prop,
+            `Destructuring ${propName} from ${node.right.getText(sourceFile)} is forbidden`
+          );
+        }
+        if (!allowRawFetch && propName === "fetch") {
+          push(
+            "no-raw-fetch",
+            prop,
+            `Destructuring fetch from ${node.right.getText(sourceFile)} is forbidden outside ${SOLE_FETCH_OWNER_REL}`
+          );
+        }
       }
     }
 
     // 4. Zero raw fetch outside src/lib/core/http.ts
     if (!allowRawFetch) {
-      // 4a. globalThis.fetch / window.fetch / self.fetch / global.fetch
+      // 4a. globalThis.fetch / window.fetch / self.fetch / global.fetch (including wrapped/cast expressions)
       if (
         ts.isPropertyAccessExpression(node) &&
         isGlobalObjectExpr(node.expression) &&
@@ -216,12 +403,11 @@ export function scanTypeScriptSource(code, relFilePath) {
         );
       }
 
-      // 4b. globalThis["fetch"] / self["fetch"] / window["fetch"]
+      // 4b. globalThis["fetch"] / self["fetch"] / window["fetch"] (including wrapped/cast expressions)
       if (
         ts.isElementAccessExpression(node) &&
         isGlobalObjectExpr(node.expression) &&
-        ts.isStringLiteralLike(node.argumentExpression) &&
-        node.argumentExpression.text === "fetch"
+        getStaticStringValue(node.argumentExpression) === "fetch"
       ) {
         push(
           "no-raw-fetch",
@@ -230,38 +416,13 @@ export function scanTypeScriptSource(code, relFilePath) {
         );
       }
 
-      // 4c. Destructuring fetch from globalThis / self / window / global:
-      //     const { fetch: f } = globalThis; or const { fetch } = self;
-      if (
-        ts.isVariableDeclaration(node) &&
-        ts.isObjectBindingPattern(node.name) &&
-        node.initializer &&
-        isGlobalObjectExpr(node.initializer)
-      ) {
-        for (const elem of node.name.elements) {
-          const propName = elem.propertyName
-            ? elem.propertyName.getText(sourceFile).replace(/^['"`]|['"`]$/g, "")
-            : ts.isIdentifier(elem.name)
-              ? elem.name.text
-              : "";
-          if (propName === "fetch") {
-            push(
-              "no-raw-fetch",
-              elem,
-              `Destructuring fetch from ${node.initializer.getText(sourceFile)} is forbidden outside ${SOLE_FETCH_OWNER_REL}`
-            );
-          }
-        }
-      }
-
-      // 4d. Standalone identifier `fetch` in value position (direct call or alias like `const f = fetch`)
+      // 4c. Standalone identifier `fetch` in value position (direct call or alias like `const f = fetch`)
       if (
         ts.isIdentifier(node) &&
         node.text === "fetch" &&
         !isPropertyOrTypeNamePosition(node) &&
         !isDeclarationName(node)
       ) {
-        // Ignore binding element name already checked in 4c unless not on global
         const parent = node.parent;
         const isBindingName = parent && ts.isBindingElement(parent) && parent.name === node;
         if (!isBindingName) {
@@ -513,7 +674,25 @@ export function lexLeanIdentifiers(source) {
       continue;
     }
 
-    // Identifier (also detects interpolated string prefixes like s!"...", m!"...", f!"...")
+    // Guillemet-quoted Lean identifier «...» (e.g. «sorry», «admit»)
+    if (ch === "«") {
+      const startLine = line;
+      advance(1);
+      const innerStart = i;
+      while (i < len && source[i] !== "»") {
+        advance(1);
+      }
+      const ident = source.slice(innerStart, i);
+      if (i < len && source[i] === "»") {
+        advance(1);
+      }
+      if (ident.length > 0) {
+        tokens.push({ ident, line: startLine });
+      }
+      continue;
+    }
+
+    // Identifier (also detects interpolated string prefixes like s!"...", s! "...", m!"...", f!"...")
     if (isLeanIdentStart(ch)) {
       const startLine = line;
       const start = i;
@@ -523,11 +702,29 @@ export function lexLeanIdentifiers(source) {
       }
       const ident = source.slice(start, i);
 
-      // Interpolated string prefix: `<ident>!"..."` (ident ends with `!` and next char is `"`)
-      if (ident.endsWith("!") && i < len && source[i] === '"') {
-        advance(1); // consume opening '"'
-        scanInterpolatedStringBody();
-        continue;
+      // Interpolated string prefix: `<ident>!\s*"..."` (including whitespace or comments between `!` and `"`)
+      if (ident.endsWith("!")) {
+        const savedI = i;
+        const savedLine = line;
+        while (i < len) {
+          const c = source[i];
+          if (c === " " || c === "\t" || c === "\r" || c === "\n") {
+            advance(1);
+          } else if (c === "-" && i + 1 < len && source[i + 1] === "-") {
+            skipLineComment();
+          } else if (c === "/" && i + 1 < len && source[i + 1] === "-") {
+            skipNestedBlockComment();
+          } else {
+            break;
+          }
+        }
+        if (i < len && source[i] === '"') {
+          advance(1); // consume opening '"'
+          scanInterpolatedStringBody();
+          continue;
+        }
+        i = savedI;
+        line = savedLine;
       }
 
       tokens.push({ ident, line: startLine });
@@ -721,9 +918,15 @@ export function runAllRatchets(options = {}) {
       });
     }
 
+    const leanDir = path.join(repoRoot, "formal", "lean");
     try {
+      // Ensure compiled .olean artifacts are always fresh before running AxiomAudit
+      execFileSync("lake", ["build"], {
+        cwd: leanDir,
+        stdio: "pipe",
+      });
       execFileSync("lake", ["env", "lean", "AxiomAudit.lean"], {
-        cwd: path.join(repoRoot, "formal", "lean"),
+        cwd: leanDir,
         stdio: "pipe",
       });
     } catch (err) {
@@ -732,7 +935,7 @@ export function runAllRatchets(options = {}) {
         line: 1,
         col: 1,
         rule: "lean-axiom-audit",
-        detail: `Lean AxiomAudit failed: ${err.stderr?.toString() || err.message}`,
+        detail: `Lean build / AxiomAudit failed: ${err.stderr?.toString() || err.message}`,
       });
     }
   }

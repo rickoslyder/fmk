@@ -40,15 +40,19 @@ def canTransitionGamePhaseTargets : GamePhase → List GamePhase
   | .idle => [.setup, .selecting, .idle]
   | .setup => [.selecting, .idle]
   | .selecting => [.playing, .complete, .idle]
-  | .playing => [.playing, .reviewing, .complete, .idle]
+  | .playing => [.reviewing, .complete, .idle]
   | .reviewing => [.selecting, .complete, .idle]
   | .complete => [.selecting, .idle]
 
 def canTransitionGamePhase (fromState toState : GamePhase) : Bool :=
   toState ∈ canTransitionGamePhaseTargets fromState
 
+def roundStartAllowedPhases : List GamePhase := [.selecting]
 def roundMutationAllowedPhases : List GamePhase := [.playing]
 def roundCompleteAllowedPhases : List GamePhase := [.reviewing]
+
+def canStartRoundPhase (phase : GamePhase) : Bool :=
+  phase ∈ roundStartAllowedPhases
 
 def canMutateActiveRound (phase : GamePhase) : Bool :=
   phase ∈ roundMutationAllowedPhases
@@ -134,6 +138,7 @@ def externalJsonMaxBytes : Nat := 2097152
 def aiRequestMaxBytes : Nat := 65536
 def sharePayloadMaxBytes : Nat := 16384
 def maxCachedImageBytes : Nat := 5242880
+def maxBackupImportBytes : Nat := 10485760
 def httpDefaultTimeoutMs : Nat := 10000
 def aiRequestTimeoutMs : Nat := 45000
 def aiPromptMinLength : Nat := 3
@@ -178,7 +183,7 @@ def allDbInitStates : List DbInitState := [.uninitialized, .initializing, .ready
 
 def canTransitionDbInitStateTargets : DbInitState → List DbInitState
   | .uninitialized => [.initializing]
-  | .initializing => [.ready, .failed]
+  | .initializing => [.ready, .failed, .uninitialized]
   | .ready => [.ready, .uninitialized]
   | .failed => [.initializing, .uninitialized]
 

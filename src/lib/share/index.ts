@@ -91,6 +91,9 @@ function fromBase64Url(encoded: string): Uint8Array | null {
   if (!/^[A-Za-z0-9_-]+$/.test(encoded)) {
     return null;
   }
+  if (encoded.length % 4 === 1) {
+    return null;
+  }
   const padded =
     encoded.replace(/-/g, "+").replace(/_/g, "/") +
     "=".repeat((4 - (encoded.length % 4)) % 4);
@@ -113,15 +116,45 @@ function fromBase64Url(encoded: string): Uint8Array | null {
  * Encodes a validated SharePayload into a bounded base64url token.
  */
 export function encodeSharePayload(payload: SharePayload): string {
+  const categoryName = sanitizeText(payload.categoryName, MAX_SHARE_LABEL_LENGTH);
+  if (categoryName.length === 0) {
+    throw new Error("Empty categoryName in share payload");
+  }
+  if (!Array.isArray(payload.rounds) || payload.rounds.length === 0) {
+    throw new Error("Share payload requires at least one round");
+  }
+
+  const sanitizedRounds: SharedRoundSummary[] = payload.rounds
+    .slice(0, MAX_SHARE_ROUNDS)
+    .map((round) => {
+      if (!Array.isArray(round.assignments) || round.assignments.length !== 3) {
+        throw new Error("Each shared round must have exactly 3 assignments");
+      }
+      const usedSlots = new Set<Assignment>();
+      const entries: SharedAssignmentEntry[] = round.assignments.map((entry) => {
+        const personName = sanitizeText(entry.personName, MAX_SHARE_LABEL_LENGTH);
+        if (personName.length === 0) {
+          throw new Error("Empty personName in share payload");
+        }
+        if (!isFmkSlot(entry.assignment)) {
+          throw new Error("Invalid FMK assignment slot in share payload");
+        }
+        if (usedSlots.has(entry.assignment)) {
+          throw new Error("Duplicate FMK slot in shared round");
+        }
+        usedSlots.add(entry.assignment);
+        return {
+          personName,
+          assignment: entry.assignment,
+        };
+      });
+      return { assignments: entries };
+    });
+
   const sanitized: SharePayload = {
     v: 1,
-    categoryName: sanitizeText(payload.categoryName, MAX_SHARE_LABEL_LENGTH),
-    rounds: payload.rounds.slice(0, MAX_SHARE_ROUNDS).map((round) => ({
-      assignments: round.assignments.slice(0, 3).map((entry) => ({
-        personName: sanitizeText(entry.personName, MAX_SHARE_LABEL_LENGTH),
-        assignment: entry.assignment,
-      })),
-    })),
+    categoryName,
+    rounds: sanitizedRounds,
   };
 
   if (payload.url !== undefined) {

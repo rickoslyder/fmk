@@ -20,7 +20,7 @@ export const DB_INIT_TRANSITIONS: Readonly<
   Record<DbInitState, readonly DbInitState[]>
 > = {
   uninitialized: ["initializing"],
-  initializing: ["ready", "failed"],
+  initializing: ["ready", "failed", "uninitialized"],
   ready: ["ready", "uninitialized"],
   failed: ["initializing", "uninitialized"],
 } as const;

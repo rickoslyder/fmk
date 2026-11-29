@@ -43,8 +43,21 @@ theorem gamePhase_reviewing_no_direct_playing :
     canTransitionGamePhase .reviewing .playing = false := by
   decide
 
+theorem gamePhase_no_round_overwrite_while_playing :
+    canStartRoundPhase .playing = false ∧
+    canTransitionGamePhase .playing .playing = false ∧
+    canStartRoundPhase .selecting = true := by
+  decide
+
 theorem gamePhase_mutation_and_completion_disjoint :
     ∀ p : GamePhase, !(canMutateActiveRound p && canCompleteRoundPhase p) = true := by
+  intro p; cases p <;> decide
+
+theorem gamePhase_start_mutation_completion_pairwise_disjoint :
+    ∀ p : GamePhase,
+      !(canStartRoundPhase p && canMutateActiveRound p) = true ∧
+      !(canStartRoundPhase p && canCompleteRoundPhase p) = true ∧
+      !(canMutateActiveRound p && canCompleteRoundPhase p) = true := by
   intro p; cases p <;> decide
 
 theorem gamePhase_round_cardinality_matches_fmk_slots :
@@ -182,6 +195,7 @@ theorem security_limits_well_ordered :
     0 < externalJsonMaxBytes ∧
     0 < aiRequestMaxBytes ∧
     0 < sharePayloadMaxBytes ∧
+    0 < maxBackupImportBytes ∧
     0 < httpDefaultTimeoutMs ∧
     httpDefaultTimeoutMs < aiRequestTimeoutMs ∧
     aiPromptMinLength < aiPromptMaxLength ∧
@@ -199,8 +213,9 @@ theorem db_init_lifecycle_safety :
     canTransitionDbInitState .uninitialized .failed = false ∧
     canTransitionDbInitState .ready .failed = false ∧
     canTransitionDbInitState .failed .initializing = true ∧
+    canTransitionDbInitState .initializing .uninitialized = true ∧
     (∀ d : DbInitState, (canTransitionDbInitStateTargets d).length > 0) := by
-  refine ⟨by decide, by decide, by decide, by decide, ?_⟩
+  refine ⟨by decide, by decide, by decide, by decide, by decide, ?_⟩
   intro d; cases d <;> decide
 
 theorem image_fetch_lifecycle_safety :

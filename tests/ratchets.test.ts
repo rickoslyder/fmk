@@ -63,6 +63,114 @@ describe("Architecture Ratchets: TypeScript AST Scanner", () => {
     `;
     assert.equal(scanTypeScriptSource(cleanCode, "src/components/clean.ts").length, 0);
   });
+
+  it("closes all 14 cold-review TypeScript AST ratchet bypasses individually", () => {
+    const cases: Array<{ name: string; code: string; expectedRule: string }> = [
+      // 1-5: no-dynamic-code bypasses
+      {
+        name: 'window["eval"] alias',
+        code: `const e = window["eval"]; e("1");`,
+        expectedRule: "no-dynamic-code",
+      },
+      {
+        name: "standalone Function identifier alias",
+        code: `const F = Function; new F("return 1")();`,
+        expectedRule: "no-dynamic-code",
+      },
+      {
+        name: "globalThis.Function property alias",
+        code: `const F = globalThis.Function; F("return 1")();`,
+        expectedRule: "no-dynamic-code",
+      },
+      {
+        name: 'new window["Function"] bracket construct',
+        code: `new window["Function"]("return 1")();`,
+        expectedRule: "no-dynamic-code",
+      },
+      {
+        name: "destructured eval and Function from globalThis",
+        code: `const { eval: e, Function: F } = globalThis; e("1"); F("1")();`,
+        expectedRule: "no-dynamic-code",
+      },
+      // 6-9: no-raw-fetch bypasses
+      {
+        name: "parenthesized (globalThis).fetch",
+        code: `(globalThis).fetch("https://evil.com");`,
+        expectedRule: "no-raw-fetch",
+      },
+      {
+        name: "as-cast (globalThis as typeof globalThis).fetch",
+        code: `(globalThis as typeof globalThis).fetch("https://evil.com");`,
+        expectedRule: "no-raw-fetch",
+      },
+      {
+        name: 'computed property destructuring { ["fetch"]: f } = globalThis',
+        code: `const { ["fetch"]: f } = globalThis; f("https://evil.com");`,
+        expectedRule: "no-raw-fetch",
+      },
+      {
+        name: "parenthesized initializer destructuring { fetch: f } = (globalThis)",
+        code: `const { fetch: f } = (globalThis); f("https://evil.com");`,
+        expectedRule: "no-raw-fetch",
+      },
+      // 10-14: no-dangerous-sink bypasses
+      {
+        name: 'quoted "dangerouslySetInnerHTML" in JSX spread',
+        code: `export const X = () => <div {...{ "dangerouslySetInnerHTML": { __html: "<b>x</b>" } }} />;`,
+        expectedRule: "no-dangerous-sink",
+      },
+      {
+        name: 'computed ["dangerouslySetInnerHTML"] in JSX spread',
+        code: `export const X = () => <div {...{ ["dangerouslySetInnerHTML"]: { __html: "<b>x</b>" } }} />;`,
+        expectedRule: "no-dangerous-sink",
+      },
+      {
+        name: "el.innerHTML assignment",
+        code: `export function f(el: HTMLElement, s: string) { el.innerHTML = s; }`,
+        expectedRule: "no-dangerous-sink",
+      },
+      {
+        name: 'unsafe literal JSX <a href="javascript:alert(1)">',
+        code: `export const X = () => <a href="javascript:alert(1)">click</a>;`,
+        expectedRule: "no-dangerous-sink",
+      },
+      {
+        name: 'unsafe literal JSX <img src="data:image/svg+xml;base64,...">',
+        code: `export const X = () => <img src="data:image/svg+xml;base64,PHN2Zz4=" alt="" />;`,
+        expectedRule: "no-dangerous-sink",
+      },
+    ];
+
+    for (const tc of cases) {
+      const violations = scanTypeScriptSource(tc.code, "src/components/Probe.tsx");
+      assert.ok(
+        violations.some((v) => v.rule === tc.expectedRule),
+        `Bypass not caught [${tc.name}]: expected rule '${tc.expectedRule}', got ${JSON.stringify(violations)}`
+      );
+    }
+
+    // Also verify extra DOM sinks & assignment destructuring
+    assert.ok(
+      scanTypeScriptSource(
+        `export function f(el: HTMLElement, s: string) { el.outerHTML = s; el.insertAdjacentHTML("beforeend", s); document.write(s); }`,
+        "src/components/Extra.tsx"
+      ).filter((v) => v.rule === "no-dangerous-sink").length >= 3
+    );
+    assert.ok(
+      scanTypeScriptSource(
+        `let e: unknown; ({ eval: e } = (globalThis as typeof globalThis));`,
+        "src/components/Extra.tsx"
+      ).some((v) => v.rule === "no-dynamic-code")
+    );
+    // Safe literal JSX href/src must NOT false-positive
+    assert.equal(
+      scanTypeScriptSource(
+        `export const Safe = () => <><a href="https://example.com">ok</a><img src="data:image/png;base64,iVBORw0KGgo=" alt="" /></>;`,
+        "src/components/Safe.tsx"
+      ).length,
+      0
+    );
+  });
 });
 
 describe("Architecture Ratchets: Full Lean 4 Lexer", () => {
@@ -117,6 +225,36 @@ describe("Architecture Ratchets: Full Lean 4 Lexer", () => {
     assert.ok(idents.includes("ofReduceBool"));
     assert.ok(idents.includes("sorryAx"));
     assert.equal(violations.length, 4);
+  });
+
+  it("catches admit, whitespace/comment s! \"...\" interpolations, anonymous examples, and guillemet-quoted cheats", () => {
+    const bypassLean = `
+      theorem badAdmit : False := by admit
+      example : False := by sorry
+      example : False := by admit
+      def spaceInterp : String := s! "{(by sorry : Nat)}"
+      def newlineInterp : String := s!
+        "{(by admit : Nat)}"
+      def commentInterp : String := s! /- comment -/ "{sorryAx}"
+      def guillemetCheat := «ofReduceBool»
+    `;
+    const violations = scanLeanSource(bypassLean, "formal/lean/Bypass.lean");
+    assert.equal(
+      violations.length,
+      7,
+      `expected 7 violations, got ${violations.length}: ${JSON.stringify(violations)}`
+    );
+    const details = violations.map((v) => v.detail);
+    assert.ok(details.some((d) => d.includes("'admit'")));
+    assert.ok(details.some((d) => d.includes("'sorry'")));
+    assert.ok(details.some((d) => d.includes("'sorryAx'")));
+    assert.ok(details.some((d) => d.includes("'ofReduceBool'")));
+
+    // Whitespace s! "..." with NO interpolation must remain clean (0 false positives)
+    const safeSpaceInterp = `
+      def msg : String := s! "literal sorry and admit without interpolation"
+    `;
+    assert.deepEqual(scanLeanSource(safeSpaceInterp, "formal/lean/SafeSpace.lean"), []);
   });
 });
 
