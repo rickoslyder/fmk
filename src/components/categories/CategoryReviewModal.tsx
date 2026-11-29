@@ -12,6 +12,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { Card, CardContent } from "@/components/ui/card";
+import { MIN_CUSTOM_CATEGORY_PEOPLE } from "@/lib/state";
 import type { Person } from "@/types";
 
 interface CategoryReviewModalProps {
@@ -43,13 +44,13 @@ export function CategoryReviewModal({
   };
 
   const handleSaveAndPlay = () => {
-    if (people.length >= 3) {
+    if (people.length >= MIN_CUSTOM_CATEGORY_PEOPLE) {
       onSaveAndPlay(people);
     }
   };
 
   const handleSave = () => {
-    if (people.length >= 3) {
+    if (people.length >= MIN_CUSTOM_CATEGORY_PEOPLE) {
       onSave(people);
     }
   };

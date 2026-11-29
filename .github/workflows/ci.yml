@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  push:
+    branches: ["main", "hardening/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  quality-and-formal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      TLA_VERSION: v1.7.4
+      TLA_JAR_NAME: tla2tools-v1.7.4.jar
+      TLA_SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.21.1"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npx tsc --noEmit
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Run unit, property, security & ratchet tests
+        run: npm test
+
+      - name: Production Next.js build
+        run: npm run build
+
+      - name: Check Lean table export drift
+        run: node scripts/export_state_tables.mjs --check
+
+      - name: Cache Lean / elan toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.elan
+            formal/lean/.lake
+          key: lean-4.16.0-${{ hashFiles('formal/lean/lean-toolchain', 'formal/lean/lakefile.lean') }}
+
+      - name: Install elan & Lean 4.16.0 if missing
+        run: |
+          if [ ! -x "$HOME/.elan/bin/lake" ]; then
+            curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+              | sh -s -- -y --default-toolchain leanprover/lean4:v4.16.0
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Build Lean proofs & run AxiomAudit
+        working-directory: formal/lean
+        run: |
+          lake build
+          lake env lean AxiomAudit.lean
+
+      - name: Run AST & lexical architecture ratchets
+        run: node scripts/check_architecture_ratchets.mjs
+
+      - name: Setup OpenJDK 17 for TLA+ TLC
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Cache immutable TLA+ v1.7.4 JAR
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/tla
+          key: tla2tools-${{ env.TLA_VERSION }}-${{ env.TLA_SHA256 }}
+
+      - name: Download & verify immutable TLA+ v1.7.4 JAR
+        run: |
+          mkdir -p "$HOME/.local/share/tla"
+          JAR_PATH="$HOME/.local/share/tla/${TLA_JAR_NAME}"
+          if [ ! -f "$JAR_PATH" ]; then
+            curl -fsSL -o "$JAR_PATH" \
+              "https://github.com/tlaplus/tlaplus/releases/download/${TLA_VERSION}/tla2tools.jar"
+          fi
+          echo "${TLA_SHA256}  ${JAR_PATH}" | sha256sum -c -
+
+      - name: Run TLA+ v1.7.4 model checking suite
+        run: python3 scripts/run_tla.py

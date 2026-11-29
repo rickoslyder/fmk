@@ -1,11 +1,15 @@
 "use client";
 
 import { useState } from "react";
-import { Plus, Edit2, Trash2, Check, X, User } from "lucide-react";
+import { Plus, Edit2, Trash2, Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { db } from "@/lib/db";
 import { useSavedPlayers } from "@/lib/db/hooks";
+import {
+  MIN_PASS_AND_PLAY_PLAYERS,
+  MAX_PASS_AND_PLAY_PLAYERS,
+} from "@/lib/state";
 import type { SavedPlayer, Gender } from "@/types";
 import { DEFAULT_PLAYER_SETTINGS, AVATAR_COLORS } from "@/types";
 import {
@@ -33,13 +37,13 @@ interface EditingPlayer {
   isNew: boolean;
 }
 
-const generateId = () => `player-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+const generateId = () => `player-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
 
 export function PlayerManager({
   selectedPlayerIds,
   onSelectionChange,
-  maxPlayers = 10,
-  minPlayers = 2,
+  maxPlayers = MAX_PASS_AND_PLAY_PLAYERS,
+  minPlayers = MIN_PASS_AND_PLAY_PLAYERS,
 }: PlayerManagerProps) {
   const savedPlayers = useSavedPlayers();
   const [editingPlayer, setEditingPlayer] = useState<EditingPlayer | null>(null);

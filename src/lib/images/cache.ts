@@ -1,14 +1,15 @@
 /**
- * Image caching utilities using IndexedDB
- * Implements LRU eviction when cache gets too large
+ * Image caching utilities using IndexedDB.
+ * Enforces sanitized raster data URLs, bounded cache size, and transactional LRU eviction.
  */
 
 import { db } from "@/lib/db";
-import type { CachedImage } from "@/lib/db/schema";
+import { sanitizeImageSrc } from "@/lib/core";
 import { MAX_CACHED_IMAGES, IMAGE_CACHE_EXPIRY } from "@/lib/constants";
 
 /**
- * Get a cached image by person ID
+ * Get a cached image by person ID.
+ * Purges expired or unsafe entries automatically.
  */
 export async function getCachedImage(personId: string): Promise<string | null> {
   try {
@@ -19,18 +20,22 @@ export async function getCachedImage(personId: string): Promise<string | null> {
 
     if (!cached) return null;
 
-    // Check if expired
     if (Date.now() - cached.createdAt > IMAGE_CACHE_EXPIRY) {
       await db.cachedImages.delete(cached.id);
       return null;
     }
 
-    // Update last accessed time for LRU
+    const safeSrc = sanitizeImageSrc(cached.imageBase64);
+    if (!safeSrc) {
+      await db.cachedImages.delete(cached.id);
+      return null;
+    }
+
     await db.cachedImages.update(cached.id, {
       lastAccessed: Date.now(),
     });
 
-    return cached.imageBase64;
+    return safeSrc;
   } catch (error) {
     console.error("Error getting cached image:", error);
     return null;
@@ -38,56 +43,45 @@ export async function getCachedImage(personId: string): Promise<string | null> {
 }
 
 /**
- * Cache an image for a person
+ * Cache a sanitized raster image for a person inside an atomic transaction
+ * with bounded LRU eviction.
  */
 export async function cacheImage(
   personId: string,
   imageBase64: string
-): Promise<void> {
+): Promise<boolean> {
+  const safeSrc = sanitizeImageSrc(imageBase64);
+  if (!safeSrc) {
+    return false;
+  }
+
   try {
-    // Check cache size and evict if needed
-    await evictIfNeeded();
+    await db.transaction("rw", db.cachedImages, async () => {
+      const count = await db.cachedImages.count();
+      if (count >= MAX_CACHED_IMAGES) {
+        const evictCount = Math.max(1, Math.ceil(MAX_CACHED_IMAGES * 0.1));
+        const toEvict = await db.cachedImages
+          .orderBy("lastAccessed")
+          .limit(evictCount)
+          .toArray();
+        const idsToDelete = toEvict.map((img) => img.id);
+        await db.cachedImages.bulkDelete(idsToDelete);
+      }
 
-    const id = `img-${personId}-${Date.now()}`;
-    const now = Date.now();
-
-    // Remove any existing cache for this person
-    await db.cachedImages.where("personId").equals(personId).delete();
-
-    // Add new cache entry
-    await db.cachedImages.add({
-      id,
-      personId,
-      imageBase64,
-      createdAt: now,
-      lastAccessed: now,
+      const now = Date.now();
+      await db.cachedImages.where("personId").equals(personId).delete();
+      await db.cachedImages.put({
+        id: `img-${personId}`,
+        personId,
+        imageBase64: safeSrc,
+        createdAt: now,
+        lastAccessed: now,
+      });
     });
+    return true;
   } catch (error) {
     console.error("Error caching image:", error);
-  }
-}
-
-/**
- * Evict oldest images if cache is too large (LRU)
- */
-async function evictIfNeeded(): Promise<void> {
-  try {
-    const count = await db.cachedImages.count();
-
-    if (count >= MAX_CACHED_IMAGES) {
-      // Get oldest accessed images
-      const toEvict = await db.cachedImages
-        .orderBy("lastAccessed")
-        .limit(Math.ceil(MAX_CACHED_IMAGES * 0.1)) // Evict 10%
-        .toArray();
-
-      const idsToDelete = toEvict.map((img) => img.id);
-      await db.cachedImages.bulkDelete(idsToDelete);
-
-      console.log(`Evicted ${idsToDelete.length} cached images`);
-    }
-  } catch (error) {
-    console.error("Error evicting images:", error);
+    return false;
   }
 }
 

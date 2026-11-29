@@ -1,7 +1,9 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { fetchPersonImage, type ImageFetchStatus } from "@/lib/images";
+import { MonotonicRequestGuard, sanitizeImageSrc } from "@/lib/core";
+import { canTransitionImageFetchState } from "@/lib/state";
 import type { Person, CustomPerson } from "@/types";
 
 interface UsePersonImageResult {
@@ -12,57 +14,143 @@ interface UsePersonImageResult {
 }
 
 /**
- * Hook to fetch and cache a person's image
+ * Pure single-hop transition resolver strictly enforcing canonical IMAGE_FETCH_TRANSITIONS.
+ * Rejects forbidden direct jumps (e.g. loaded -> error or error -> loaded) with no
+ * implicit two-hop bypass.
  */
-export function usePersonImage(person: Person | CustomPerson): UsePersonImageResult {
+export function resolveNextImageFetchStatus(
+  current: ImageFetchStatus,
+  next: ImageFetchStatus
+): ImageFetchStatus {
+  if (current === next) return current;
+  return canTransitionImageFetchState(current, next) ? next : current;
+}
+
+/**
+ * Hook to fetch and cache a person's image with monotonic generation guard
+ * and AbortController cancellation to eliminate stale-response clobbering.
+ */
+export function usePersonImage(
+  person: Person | CustomPerson
+): UsePersonImageResult {
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [status, setStatus] = useState<ImageFetchStatus>("idle");
   const [error, setError] = useState<string | null>(null);
 
-  const fetchImage = async () => {
-    // Custom people might have their own base64 image
-    if ("imageBase64" in person && person.imageBase64) {
-      setImageUrl(person.imageBase64);
-      setStatus("success");
-      return;
-    }
+  const statusRef = useRef<ImageFetchStatus>("idle");
+  const guardRef = useRef<MonotonicRequestGuard | null>(null);
+  const personRef = useRef<Person | CustomPerson>(person);
+  personRef.current = person;
 
-    // Custom people without images get a placeholder
-    if ("listId" in person) {
-      setStatus("error");
-      setError("No image");
-      return;
-    }
+  const setSafeStatus = useCallback((next: ImageFetchStatus) => {
+    const current = statusRef.current;
+    const resolved = resolveNextImageFetchStatus(current, next);
+    if (resolved === current) return;
+    statusRef.current = resolved;
+    setStatus(resolved);
+  }, []);
 
-    setStatus("loading");
-    setError(null);
-
-    try {
-      const result = await fetchPersonImage(person as Person);
-
-      if (result.status === "success" && result.imageUrl) {
-        setImageUrl(result.imageUrl);
-        setStatus("success");
-      } else {
-        setStatus("error");
-        setError(result.error || "Failed to load image");
+  const runFetch = useCallback(
+    async (bypassCache: boolean) => {
+      const currentPerson = personRef.current;
+      if (!guardRef.current) {
+        guardRef.current = new MonotonicRequestGuard();
       }
-    } catch (err) {
-      setStatus("error");
-      setError("Failed to load image");
-      console.error("usePersonImage error:", err);
-    }
-  };
+      const guard = guardRef.current;
+
+      // Cancel any previous in-flight request and acquire monotonic token
+      const { token, signal } = guard.begin();
+
+      // Clear previous person's image immediately so stale avatars never flash
+      setImageUrl(null);
+      setError(null);
+
+      // Explicitly transition into "loading" (valid single-hop from idle, loaded, or error)
+      setSafeStatus("loading");
+
+      // Custom people might have their own base64 image — validate strictly
+      if ("imageBase64" in currentPerson && currentPerson.imageBase64) {
+        const safeSrc = sanitizeImageSrc(currentPerson.imageBase64);
+        if (!guard.isCurrent(token)) return;
+        guard.finish(token);
+        if (safeSrc) {
+          setImageUrl(safeSrc);
+          setSafeStatus("loaded");
+        } else {
+          setError("Invalid image format");
+          setSafeStatus("error");
+        }
+        return;
+      }
+
+      // Custom people without images get a placeholder
+      if ("listId" in currentPerson) {
+        if (!guard.isCurrent(token)) return;
+        guard.finish(token);
+        setError("No image");
+        setSafeStatus("error");
+        return;
+      }
+
+      try {
+        const result = await fetchPersonImage(currentPerson as Person, {
+          signal,
+          bypassCache,
+        });
+
+        // Drop stale response if superseded or unmounted
+        if (!guard.isCurrent(token) || signal.aborted) {
+          return;
+        }
+        guard.finish(token);
+
+        if (result.status === "loaded" && result.imageUrl) {
+          const safeSrc = sanitizeImageSrc(result.imageUrl);
+          if (safeSrc) {
+            setImageUrl(safeSrc);
+            setError(null);
+            setSafeStatus("loaded");
+            return;
+          }
+        }
+
+        setImageUrl(null);
+        setError(result.error || "Failed to load image");
+        setSafeStatus("error");
+      } catch (err) {
+        if (!guard.isCurrent(token) || signal.aborted) {
+          return;
+        }
+        guard.finish(token);
+        setImageUrl(null);
+        setError("Failed to load image");
+        setSafeStatus("error");
+        console.error("usePersonImage error:", err);
+      }
+    },
+    [setSafeStatus]
+  );
 
   useEffect(() => {
-    fetchImage();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [person.id]);
+    const guard = new MonotonicRequestGuard();
+    guardRef.current = guard;
+    setSafeStatus("idle");
+    void runFetch(false);
+
+    return () => {
+      guard.dispose();
+      setSafeStatus("idle");
+    };
+  }, [person.id, runFetch, setSafeStatus]);
+
+  const refetch = useCallback(() => {
+    void runFetch(true);
+  }, [runFetch]);
 
   return {
     imageUrl,
     status,
     error,
-    refetch: fetchImage,
+    refetch,
   };
 }

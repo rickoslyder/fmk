@@ -10,6 +10,10 @@ import { getCategoryById, getRandomPeople } from "@/data/categories";
 import { usePreferences, useSavedPlayers, useCustomCategories } from "@/lib/db/hooks";
 import { db } from "@/lib/db";
 import { PlayerManager } from "@/components/players";
+import {
+  MIN_PASS_AND_PLAY_PLAYERS,
+  MAX_PASS_AND_PLAY_PLAYERS,
+} from "@/lib/state";
 import type { GameMode, TimerConfig, SavedPlayer } from "@/types";
 import { cn } from "@/lib/utils";
 import Link from "next/link";
@@ -53,7 +57,8 @@ function SetupContent() {
   const [timerEnabled, setTimerEnabled] = useState(false);
   const [timerDuration, setTimerDuration] = useState(30);
 
-  const canStart = mode === "solo" || selectedPlayerIds.length >= 2;
+  const canStart =
+    mode === "solo" || selectedPlayerIds.length >= MIN_PASS_AND_PLAY_PLAYERS;
 
   const handleStart = async () => {
     const timerConfig: TimerConfig = {
@@ -174,8 +179,8 @@ function SetupContent() {
           <PlayerManager
             selectedPlayerIds={selectedPlayerIds}
             onSelectionChange={setSelectedPlayerIds}
-            minPlayers={2}
-            maxPlayers={10}
+            minPlayers={MIN_PASS_AND_PLAY_PLAYERS}
+            maxPlayers={MAX_PASS_AND_PLAY_PLAYERS}
           />
         </section>
       )}

@@ -2,11 +2,10 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { db } from "@/lib/db";
 import { CATEGORIES_DATA } from "@/data/categories";
-import type { CustomCategory } from "@/types";
 import {
   FolderOpen,
   Sparkles,

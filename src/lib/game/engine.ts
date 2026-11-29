@@ -1,7 +1,6 @@
 import type {
   GameState,
   GameAction,
-  GameStatus,
   Round,
   GameSession,
   Player,
@@ -10,6 +9,18 @@ import type {
   Person,
   CustomPerson,
 } from "@/types";
+import {
+  FMK_SLOTS,
+  canAssignSlot,
+  canCompleteRoundPhase,
+  canMutateActiveRound,
+  canReplacePersonInRound,
+  canStartRoundPhase,
+  canTransitionGamePhase,
+  hasThreeDistinctPeople,
+  isValidRoundBijection,
+  pruneAssignmentsForPerson,
+} from "@/lib/state";
 
 /** Initial game state */
 export const initialGameState: GameState = {
@@ -23,7 +34,7 @@ export const initialGameState: GameState = {
 
 /** Generate a unique ID */
 function generateId(): string {
-  return `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
 }
 
 /** Create a new round */
@@ -50,12 +61,14 @@ function createSession(
   timerConfig: TimerConfig,
   customPeople?: Person[]
 ): GameSession {
+  const normalizedPlayers =
+    players.length > 0 ? players : [{ id: "solo", name: "Player" }];
   return {
     id: generateId(),
     mode,
     categoryId,
     categoryName,
-    players,
+    players: normalizedPlayers,
     rounds: [],
     currentRoundIndex: 0,
     timerConfig,
@@ -64,12 +77,20 @@ function createSession(
   };
 }
 
-/** Game state reducer */
+/** Game state reducer enforcing canonical phase transitions and F/M/K bijection */
 export function gameReducer(state: GameState, action: GameAction): GameState {
   switch (action.type) {
     case "START_GAME": {
-      const { categoryId, categoryName, mode, players, timerConfig, customPeople } = action.payload;
-      const session = createSession(categoryId, categoryName, mode, players, timerConfig, customPeople);
+      const { categoryId, categoryName, mode, players, timerConfig, customPeople } =
+        action.payload;
+      const session = createSession(
+        categoryId,
+        categoryName,
+        mode,
+        players,
+        timerConfig,
+        customPeople
+      );
 
       return {
         ...state,
@@ -86,16 +107,34 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       if (!state.session) {
         return { ...state, error: "No active session" };
       }
+      if (
+        !canStartRoundPhase(state.status) ||
+        !canTransitionGamePhase(state.status, "playing")
+      ) {
+        return {
+          ...state,
+          error: `Cannot start a round from ${state.status} state`,
+        };
+      }
 
       const people = action.payload;
+      const personIds = people.map((p) => p.id);
+      if (!hasThreeDistinctPeople(personIds)) {
+        return {
+          ...state,
+          error: "A round requires exactly 3 distinct people",
+        };
+      }
+
       const currentPlayerId =
-        state.session.mode === "pass-and-play"
-          ? state.session.players[state.session.currentRoundIndex % state.session.players.length]?.id
+        state.session.mode === "pass-and-play" && state.session.players.length > 0
+          ? state.session.players[
+              state.session.currentRoundIndex % state.session.players.length
+            ]?.id
           : undefined;
 
       const round = createRound(people, currentPlayerId);
 
-      // Add people to used set
       const newUsedIds = new Set(state.usedPersonIds);
       people.forEach((p) => newUsedIds.add(p.id));
 
@@ -103,15 +142,33 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         ...state,
         status: "playing",
         currentRound: round,
+        selectedPerson: null,
         usedPersonIds: newUsedIds,
         error: null,
       };
     }
 
     case "SELECT_PERSON": {
+      if (!state.currentRound || !canMutateActiveRound(state.status)) {
+        return { ...state, error: "Cannot select a person outside active play" };
+      }
+
+      const target = action.payload;
+      const inRound = state.currentRound.people.some((p) => p.id === target.id);
+      if (!inRound) {
+        return { ...state, error: "Person is not in the current round" };
+      }
+
+      const alreadyAssigned = state.currentRound.assignments.some(
+        (a) => a.person.id === target.id
+      );
+      if (alreadyAssigned) {
+        return { ...state, error: "Person already assigned" };
+      }
+
       return {
         ...state,
-        selectedPerson: action.payload,
+        selectedPerson: target,
         error: null,
       };
     }
@@ -122,11 +179,21 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       }
 
       const { person, assignment } = action.payload;
+      const roundPersonIds = state.currentRound.people.map((p) => p.id);
+      const existingRefs = state.currentRound.assignments.map((a) => ({
+        personId: a.person.id,
+        assignment: a.assignment,
+      }));
 
-      // Check if assignment already used
-      const existingAssignments = state.currentRound.assignments.map((a) => a.assignment);
-      if (existingAssignments.includes(assignment)) {
-        return { ...state, error: `${assignment} already assigned` };
+      const check = canAssignSlot(
+        state.status,
+        roundPersonIds,
+        existingRefs,
+        person.id,
+        assignment
+      );
+      if (!check.ok) {
+        return { ...state, error: check.reason };
       }
 
       const newAssignments = [
@@ -139,12 +206,17 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         assignments: newAssignments,
       };
 
-      // Check if round is complete (3 assignments)
-      const isComplete = newAssignments.length === 3;
+      const nextStatus = check.completesRound ? "reviewing" : "playing";
+      if (
+        nextStatus !== state.status &&
+        !canTransitionGamePhase(state.status, nextStatus)
+      ) {
+        return { ...state, error: "Invalid phase transition" };
+      }
 
       return {
         ...state,
-        status: isComplete ? "reviewing" : "playing",
+        status: nextStatus,
         currentRound: updatedRound,
         selectedPerson: null,
         error: null,
@@ -152,26 +224,10 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
     }
 
     case "SKIP_PERSON": {
-      if (!state.currentRound) {
-        return { ...state, error: "No active round" };
-      }
-
-      const person = action.payload;
-      const updatedRound: Round = {
-        ...state.currentRound,
-        skipped: [...state.currentRound.skipped, person],
-        // Remove from people array
-        people: state.currentRound.people.filter((p) => p.id !== person.id) as [
-          Person | CustomPerson,
-          Person | CustomPerson,
-          Person | CustomPerson
-        ],
-      };
-
+      // Unreplaced skip would leave 2 people for 3 F/M/K slots and break bijection.
       return {
         ...state,
-        currentRound: updatedRound,
-        selectedPerson: null,
+        error: "Use REPLACE_PERSON to swap a person with a replacement",
       };
     }
 
@@ -181,27 +237,54 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       }
 
       const { oldPerson, newPerson } = action.payload;
+      const roundPersonIds = state.currentRound.people.map((p) => p.id);
+      const check = canReplacePersonInRound(
+        state.status,
+        roundPersonIds,
+        oldPerson.id,
+        newPerson.id
+      );
+      if (!check.ok) {
+        return { ...state, error: check.reason };
+      }
 
-      // Replace the old person with the new one in the people array
-      const newPeople = state.currentRound.people.map((p) =>
-        p.id === oldPerson.id ? newPerson : p
-      ) as [Person | CustomPerson, Person | CustomPerson, Person | CustomPerson];
+      const newPeople: [
+        Person | CustomPerson,
+        Person | CustomPerson,
+        Person | CustomPerson,
+      ] = [
+        state.currentRound.people[0],
+        state.currentRound.people[1],
+        state.currentRound.people[2],
+      ];
+      newPeople[check.slotIndex] = newPerson;
+
+      // Guarantee no stale assignment survives person replacement
+      const cleanedAssignments = pruneAssignmentsForPerson(
+        state.currentRound.assignments,
+        oldPerson.id
+      );
 
       const updatedRound: Round = {
         ...state.currentRound,
         people: newPeople,
+        assignments: cleanedAssignments,
         skipped: [...state.currentRound.skipped, oldPerson],
       };
 
-      // Add the new person to used IDs
       const newUsedIds = new Set(state.usedPersonIds);
       newUsedIds.add(newPerson.id);
+
+      const nextSelected =
+        state.selectedPerson && state.selectedPerson.id === oldPerson.id
+          ? null
+          : state.selectedPerson;
 
       return {
         ...state,
         currentRound: updatedRound,
         usedPersonIds: newUsedIds,
-        selectedPerson: null,
+        selectedPerson: nextSelected,
         error: null,
       };
     }
@@ -209,6 +292,24 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
     case "COMPLETE_ROUND": {
       if (!state.session || !state.currentRound) {
         return { ...state, error: "No active round" };
+      }
+      if (!canCompleteRoundPhase(state.status)) {
+        return {
+          ...state,
+          error: "Round cannot be completed until all 3 assignments are finalized",
+        };
+      }
+
+      const roundPersonIds = state.currentRound.people.map((p) => p.id);
+      const assignmentRefs = state.currentRound.assignments.map((a) => ({
+        personId: a.person.id,
+        assignment: a.assignment,
+      }));
+      if (!isValidRoundBijection(roundPersonIds, assignmentRefs)) {
+        return {
+          ...state,
+          error: "Round assignments must form a complete F/M/K bijection",
+        };
       }
 
       const completedRound: Round = {
@@ -233,6 +334,22 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
     }
 
     case "NEXT_ROUND": {
+      if (!state.session) {
+        return { ...state, error: "No active session" };
+      }
+      if (state.status === "reviewing") {
+        return {
+          ...state,
+          error: "Complete the current round before advancing to the next round",
+        };
+      }
+      if (
+        state.status !== "complete" ||
+        !canTransitionGamePhase(state.status, "selecting")
+      ) {
+        return { ...state, error: "Cannot advance to next round from current state" };
+      }
+
       return {
         ...state,
         status: "selecting",
@@ -244,7 +361,13 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
 
     case "END_GAME": {
       if (!state.session) {
-        return initialGameState;
+        return {
+          ...initialGameState,
+          usedPersonIds: new Set(),
+        };
+      }
+      if (!canTransitionGamePhase(state.status, "complete")) {
+        return { ...state, error: "Cannot end game from current state" };
       }
 
       const completedSession: GameSession = {
@@ -256,11 +379,17 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         ...state,
         status: "complete",
         session: completedSession,
+        currentRound: null,
+        selectedPerson: null,
+        error: null,
       };
     }
 
     case "RESET": {
-      return initialGameState;
+      return {
+        ...initialGameState,
+        usedPersonIds: new Set(),
+      };
     }
 
     case "SET_ERROR": {
@@ -280,7 +409,7 @@ export function isValidAssignment(
   state: GameState,
   assignment: Assignment
 ): boolean {
-  if (!state.currentRound) return false;
+  if (!state.currentRound || !canMutateActiveRound(state.status)) return false;
 
   const usedAssignments = state.currentRound.assignments.map((a) => a.assignment);
   return !usedAssignments.includes(assignment);
@@ -288,12 +417,10 @@ export function isValidAssignment(
 
 /** Get remaining assignments */
 export function getRemainingAssignments(state: GameState): Assignment[] {
-  if (!state.currentRound) return ["fuck", "marry", "kill"];
+  if (!state.currentRound) return [...FMK_SLOTS];
 
   const usedAssignments = state.currentRound.assignments.map((a) => a.assignment);
-  return (["fuck", "marry", "kill"] as Assignment[]).filter(
-    (a) => !usedAssignments.includes(a)
-  );
+  return FMK_SLOTS.filter((a) => !usedAssignments.includes(a));
 }
 
 /** Get unassigned people */

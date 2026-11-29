@@ -1,21 +1,39 @@
 import { db } from "./schema";
 import { DEFAULT_PREFERENCES } from "@/types";
+import type { DbInitState } from "@/lib/state";
+import {
+  createSingleFlightInitializer,
+  type SingleFlightInitializer,
+} from "./single-flight";
+import { resetSeedInitializer } from "./seed";
+
+export { createSingleFlightInitializer, type SingleFlightInitializer };
+
+const preferencesInitializer = createSingleFlightInitializer(async () => {
+  await db.transaction("rw", db.preferences, async () => {
+    const existingPrefs = await db.preferences.get("user-preferences");
+    if (!existingPrefs) {
+      await db.preferences.put({
+        ...DEFAULT_PREFERENCES,
+        updatedAt: Date.now(),
+      });
+    }
+  });
+});
 
 /**
- * Initialize the database with default data
- * Called on first app load
+ * Initialize the database with default data (single-flight, transactional, idempotent).
  */
 export async function initializeDatabase(): Promise<void> {
-  // Check if preferences exist
-  const existingPrefs = await db.preferences.get("user-preferences");
+  return preferencesInitializer.run();
+}
 
-  if (!existingPrefs) {
-    // First time user - set default preferences
-    await db.preferences.put({
-      ...DEFAULT_PREFERENCES,
-      updatedAt: Date.now(),
-    });
-  }
+export function getDatabaseInitState(): DbInitState {
+  return preferencesInitializer.getState();
+}
+
+export function resetPreferencesInitializer(): void {
+  preferencesInitializer.reset();
 }
 
 /**
@@ -30,19 +48,24 @@ export async function isFirstTimeUser(): Promise<boolean> {
  * Mark onboarding as complete
  */
 export async function completeOnboarding(): Promise<void> {
-  const prefs = await db.preferences.get("user-preferences");
-  await db.preferences.put({
-    ...(prefs ?? DEFAULT_PREFERENCES),
-    id: "user-preferences",
-    onboardingComplete: true,
-    updatedAt: Date.now(),
+  await db.transaction("rw", db.preferences, async () => {
+    const prefs = await db.preferences.get("user-preferences");
+    await db.preferences.put({
+      ...(prefs ?? DEFAULT_PREFERENCES),
+      id: "user-preferences",
+      onboardingComplete: true,
+      updatedAt: Date.now(),
+    });
   });
 }
 
 /**
- * Clear all user data (for debugging/reset)
+ * Clear all user and seeded data (including savedPlayers) atomically and reset
+ * both preferences and seed single-flight initializers so subsequent re-init runs cleanly.
  */
 export async function clearAllData(): Promise<void> {
+  preferencesInitializer.reset();
+  resetSeedInitializer();
   await db.transaction(
     "rw",
     [
@@ -54,6 +77,7 @@ export async function clearAllData(): Promise<void> {
       db.gameHistory,
       db.cachedImages,
       db.dailyChallenges,
+      db.savedPlayers,
     ],
     async () => {
       await db.preferences.clear();
@@ -64,8 +88,11 @@ export async function clearAllData(): Promise<void> {
       await db.gameHistory.clear();
       await db.cachedImages.clear();
       await db.dailyChallenges.clear();
+      await db.savedPlayers.clear();
     }
   );
+  preferencesInitializer.reset();
+  resetSeedInitializer();
 }
 
 /**

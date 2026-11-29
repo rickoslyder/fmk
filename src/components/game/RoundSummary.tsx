@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useRef, useEffect } from "react";
 import { motion } from "framer-motion";
 import { ArrowRight, Home, Share2, Check, Copy } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -8,6 +8,8 @@ import { Card, CardContent } from "@/components/ui/card";
 import type { Round, Assignment } from "@/types";
 import { cn } from "@/lib/utils";
 import { shareRound } from "@/lib/share";
+import { safeGet } from "@/lib/core";
+import { FMK_SLOTS } from "@/lib/state";
 
 interface RoundSummaryProps {
   round: Round;
@@ -40,20 +42,54 @@ export function RoundSummary({
   currentPlayerName,
   nextPlayerName,
 }: RoundSummaryProps) {
-  const [shareStatus, setShareStatus] = useState<"idle" | "shared" | "copied">("idle");
+  const [shareStatus, setShareStatus] = useState<"idle" | "shared" | "copied">(
+    "idle"
+  );
+  const [isAdvancing, setIsAdvancing] = useState(false);
+  const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
 
-  // Sort assignments in F-M-K order
-  const sortedAssignments = [...round.assignments].sort((a, b) => {
-    const order: Assignment[] = ["fuck", "marry", "kill"];
-    return order.indexOf(a.assignment) - order.indexOf(b.assignment);
-  });
+  useEffect(() => {
+    setIsAdvancing(false);
+  }, [round.id]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (resetTimerRef.current !== null) {
+        clearTimeout(resetTimerRef.current);
+        resetTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Sort assignments in canonical F-M-K order
+  const sortedAssignments = [...round.assignments].sort(
+    (a, b) => FMK_SLOTS.indexOf(a.assignment) - FMK_SLOTS.indexOf(b.assignment)
+  );
 
   const handleShare = async () => {
     const result = await shareRound(round, categoryName);
+    if (!mountedRef.current) return;
     if (result.success) {
       setShareStatus(result.method === "clipboard" ? "copied" : "shared");
-      setTimeout(() => setShareStatus("idle"), 2000);
+      if (resetTimerRef.current !== null) {
+        clearTimeout(resetTimerRef.current);
+      }
+      resetTimerRef.current = setTimeout(() => {
+        resetTimerRef.current = null;
+        if (mountedRef.current) {
+          setShareStatus("idle");
+        }
+      }, 2000);
     }
+  };
+
+  const handleNextClick = () => {
+    if (isAdvancing) return;
+    setIsAdvancing(true);
+    onNextRound();
   };
 
   return (
@@ -65,7 +101,9 @@ export function RoundSummary({
       <div className="text-center">
         <h2 className="text-2xl font-bold">Round Complete!</h2>
         <p className="text-muted-foreground mt-1">
-          {currentPlayerName ? `${currentPlayerName}'s choices:` : "Here's what you chose:"}
+          {currentPlayerName
+            ? `${currentPlayerName}'s choices:`
+            : "Here's what you chose:"}
         </p>
       </div>
 
@@ -84,10 +122,10 @@ export function RoundSummary({
                 <span
                   className={cn(
                     "font-bold uppercase",
-                    assignmentColors[item.assignment]
+                    safeGet(assignmentColors, item.assignment) ?? ""
                   )}
                 >
-                  {assignmentLabels[item.assignment]}
+                  {safeGet(assignmentLabels, item.assignment) ?? item.assignment}
                 </span>
               </CardContent>
             </Card>
@@ -105,7 +143,12 @@ export function RoundSummary({
       {/* Actions */}
       <div className="flex flex-col gap-3">
         {canContinue ? (
-          <Button onClick={onNextRound} size="touch-lg" className="w-full">
+          <Button
+            onClick={handleNextClick}
+            disabled={isAdvancing}
+            size="touch-lg"
+            className="w-full"
+          >
             {nextPlayerName ? `${nextPlayerName}'s Turn` : "Next Round"}
             <ArrowRight className="h-5 w-5 ml-2" />
           </Button>
