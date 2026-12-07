@@ -14,20 +14,28 @@ export function DatabaseProvider({ children }: DatabaseProviderProps) {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
+
     async function init() {
       try {
-        // Initialize database with default preferences
         await initializeDatabase();
-        // Seed category data
         await seedCategories();
-        setIsInitialized(true);
+        if (!cancelled) {
+          setIsInitialized(true);
+        }
       } catch (err) {
         console.error("Failed to initialize database:", err);
-        setError("Failed to initialize the app. Please refresh the page.");
+        if (!cancelled) {
+          setError("Failed to initialize the app. Please refresh the page.");
+        }
       }
     }
 
     init();
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   if (error) {

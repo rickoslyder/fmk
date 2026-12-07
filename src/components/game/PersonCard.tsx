@@ -5,6 +5,7 @@ import { User, Loader2, RefreshCw, Shuffle } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { usePersonImage } from "@/hooks/usePersonImage";
+import { safeGet, sanitizeImageSrc } from "@/lib/core";
 import type { Person, CustomPerson, Assignment } from "@/types";
 import { cn } from "@/lib/utils";
 
@@ -42,6 +43,7 @@ export function PersonCard({
   const currentYear = new Date().getFullYear();
   const age = person.birthYear ? currentYear - person.birthYear : null;
   const { imageUrl, status, refetch } = usePersonImage(person);
+  const safeImageUrl = sanitizeImageSrc(imageUrl);
 
   const handleRefetch = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -78,15 +80,16 @@ export function PersonCard({
             </div>
           )}
 
-          {status === "error" && (
+          {(status === "error" || (status === "loaded" && !safeImageUrl)) && (
             <div className="absolute inset-0 flex items-center justify-center">
               <User className="h-16 w-16 text-muted-foreground/50" />
             </div>
           )}
 
-          {status === "success" && imageUrl && (
+          {status === "loaded" && safeImageUrl && (
+            // eslint-disable-next-line @next/next/no-img-element
             <img
-              src={imageUrl}
+              src={safeImageUrl}
               alt={person.name}
               className="absolute inset-0 w-full h-full object-cover"
             />
@@ -141,11 +144,11 @@ export function PersonCard({
             className={cn(
               "absolute inset-0 flex items-center justify-center z-20",
               "bg-gradient-to-br",
-              assignmentColors[assignment]
+              safeGet(assignmentColors, assignment) ?? ""
             )}
           >
             <span className="text-2xl font-black text-white drop-shadow-lg">
-              {assignmentLabels[assignment]}
+              {safeGet(assignmentLabels, assignment) ?? ""}
             </span>
           </motion.div>
         )}

@@ -38,3 +38,10 @@ next-env.d.ts
 /public/workbox-*.js
 /public/sw.js.map
 /public/workbox-*.js.map
+
+# Formal verification build/check artifacts
+/formal/lean/.lake/
+/formal/tla/states/
+/states/
+**/__pycache__/
+*.pyc

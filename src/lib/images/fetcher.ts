@@ -1,15 +1,17 @@
 /**
- * Waterfall image fetcher
- * Tries sources in order: TMDB → Wikipedia → gives up
- * Caches results in IndexedDB
+ * Waterfall image fetcher.
+ * Tries sources in order: IndexedDB cache -> TMDB -> Wikipedia -> error.
+ * Routes all network I/O through Layer-0 HTTP primitives with AbortSignal propagation.
  */
 
 import { getPersonImageByTMDBId, getPersonImageByName } from "./tmdb";
 import { getWikipediaImage } from "./wikipedia";
 import { getCachedImage, cacheImage } from "./cache";
+import { fetchLocalApiJson, sanitizeImageSrc } from "@/lib/core";
+import type { ImageFetchState } from "@/lib/state";
 import type { Person } from "@/types";
 
-export type ImageFetchStatus = "idle" | "loading" | "success" | "error";
+export type ImageFetchStatus = ImageFetchState;
 
 export interface ImageFetchResult {
   status: ImageFetchStatus;
@@ -18,65 +20,99 @@ export interface ImageFetchResult {
   error?: string;
 }
 
+export interface FetchPersonImageOptions {
+  signal?: AbortSignal;
+  bypassCache?: boolean;
+}
+
+interface ProxyApiResponse {
+  success?: boolean;
+  dataUrl?: string;
+}
+
 /**
- * Fetch image through proxy and convert to base64 data URL
+ * Fetch image through local /api/images/proxy and validate the returned data URL.
  */
-async function fetchViaProxy(url: string): Promise<string | null> {
+async function fetchViaProxy(
+  url: string,
+  signal?: AbortSignal
+): Promise<string | null> {
+  if (signal?.aborted) return null;
+
   try {
     const proxyUrl = `/api/images/proxy?url=${encodeURIComponent(url)}`;
-    const response = await fetch(proxyUrl);
+    const result = await fetchLocalApiJson<ProxyApiResponse>(proxyUrl, {
+      method: "GET",
+      signal,
+    });
 
-    if (!response.ok) {
-      console.error("Proxy fetch failed:", response.status);
+    if (!result.ok || !result.data?.success || !result.data.dataUrl) {
       return null;
     }
 
-    const data = await response.json();
-    return data.success ? data.dataUrl : null;
-  } catch (error) {
-    console.error("Proxy fetch error:", error);
+    return sanitizeImageSrc(result.data.dataUrl);
+  } catch {
     return null;
   }
 }
 
 /**
- * Fetch image for a person using waterfall strategy
- * 1. Check cache
- * 2. Try TMDB (by ID if available, else by name)
- * 3. Try Wikipedia
- * 4. Return null if all fail
+ * Fetch image for a person using waterfall strategy with cancellation checks.
  */
-export async function fetchPersonImage(person: Person): Promise<ImageFetchResult> {
-  // 1. Check cache first
-  const cached = await getCachedImage(person.id);
-  if (cached) {
+export async function fetchPersonImage(
+  person: Person,
+  options: FetchPersonImageOptions = {}
+): Promise<ImageFetchResult> {
+  const { signal, bypassCache = false } = options;
+
+  if (signal?.aborted) {
     return {
-      status: "success",
-      imageUrl: cached,
-      source: "cache",
+      status: "idle",
+      imageUrl: null,
+      source: null,
+      error: "Cancelled",
     };
+  }
+
+  // 1. Check cache first unless explicitly bypassing on refetch
+  if (!bypassCache) {
+    const cached = await getCachedImage(person.id);
+    if (signal?.aborted) {
+      return { status: "idle", imageUrl: null, source: null, error: "Cancelled" };
+    }
+    if (cached) {
+      return {
+        status: "loaded",
+        imageUrl: cached,
+        source: "cache",
+      };
+    }
   }
 
   // 2. Try TMDB
   let imageUrl: string | null = null;
 
   if (person.tmdbId) {
-    // Use TMDB ID if available (more reliable)
-    imageUrl = await getPersonImageByTMDBId(person.tmdbId);
+    imageUrl = await getPersonImageByTMDBId(person.tmdbId, "w342", signal);
   }
 
-  if (!imageUrl) {
-    // Try by name
-    imageUrl = await getPersonImageByName(person.name);
+  if (!imageUrl && !signal?.aborted) {
+    imageUrl = await getPersonImageByName(person.name, "w342", signal);
+  }
+
+  if (signal?.aborted) {
+    return { status: "idle", imageUrl: null, source: null, error: "Cancelled" };
   }
 
   if (imageUrl) {
-    // Fetch through proxy and cache
-    const dataUrl = await fetchViaProxy(imageUrl);
+    const dataUrl = await fetchViaProxy(imageUrl, signal);
+    if (signal?.aborted) {
+      return { status: "idle", imageUrl: null, source: null, error: "Cancelled" };
+    }
     if (dataUrl) {
       await cacheImage(person.id, dataUrl);
       return {
-        status: "success",
+        status: "loaded",
         imageUrl: dataUrl,
         source: "tmdb",
       };
@@ -84,13 +120,24 @@ export async function fetchPersonImage(person: Person): Promise<ImageFetchResult
   }
 
   // 3. Try Wikipedia
-  const wikiUrl = await getWikipediaImage(person.name);
+  if (signal?.aborted) {
+    return { status: "idle", imageUrl: null, source: null, error: "Cancelled" };
+  }
+
+  const wikiUrl = await getWikipediaImage(person.name, signal);
+  if (signal?.aborted) {
+    return { status: "idle", imageUrl: null, source: null, error: "Cancelled" };
+  }
+
   if (wikiUrl) {
-    const dataUrl = await fetchViaProxy(wikiUrl);
+    const dataUrl = await fetchViaProxy(wikiUrl, signal);
+    if (signal?.aborted) {
+      return { status: "idle", imageUrl: null, source: null, error: "Cancelled" };
+    }
     if (dataUrl) {
       await cacheImage(person.id, dataUrl);
       return {
-        status: "success",
+        status: "loaded",
         imageUrl: dataUrl,
         source: "wikipedia",
       };
@@ -107,18 +154,20 @@ export async function fetchPersonImage(person: Person): Promise<ImageFetchResult
 }
 
 /**
- * Prefetch images for multiple people (background loading)
+ * Prefetch images for multiple people (bounded concurrency with cancellation)
  */
-export async function prefetchImages(people: Person[]): Promise<void> {
-  // Process in parallel with limited concurrency
+export async function prefetchImages(
+  people: Person[],
+  signal?: AbortSignal
+): Promise<void> {
   const concurrency = 3;
   const queue = [...people];
 
-  const workers = Array(concurrency).fill(null).map(async () => {
-    while (queue.length > 0) {
+  const workers = Array.from({ length: concurrency }, async () => {
+    while (queue.length > 0 && !signal?.aborted) {
       const person = queue.shift();
       if (person) {
-        await fetchPersonImage(person);
+        await fetchPersonImage(person, { signal });
       }
     }
   });

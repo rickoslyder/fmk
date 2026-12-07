@@ -6,7 +6,11 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "test": "node --import ./scripts/ts-test-register.mjs --test \"tests/**/*.test.ts\"",
+    "ratchets": "node scripts/check_architecture_ratchets.mjs",
+    "formal:export": "node scripts/export_state_tables.mjs",
+    "formal:tla": "python3 scripts/run_tla.py"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.71.0",
@@ -22,9 +26,9 @@
     "dexie-react-hooks": "^1.1.7",
     "framer-motion": "^11.15.0",
     "lucide-react": "^0.468.0",
-    "next": "15.1.0",
-    "react": "^19.0.0",
-    "react-dom": "^19.0.0",
+    "next": "15.5.29",
+    "react": "^19.2.9",
+    "react-dom": "^19.2.9",
     "tailwind-merge": "^2.6.0",
     "tailwindcss-animate": "^1.0.7"
   },
@@ -34,7 +38,7 @@
     "@types/react-dom": "^19.0.1",
     "autoprefixer": "^10.4.20",
     "eslint": "^9.17.0",
-    "eslint-config-next": "15.1.0",
+    "eslint-config-next": "15.5.29",
     "postcss": "^8.4.49",
     "tailwindcss": "^3.4.16",
     "typescript": "^5.7.2"

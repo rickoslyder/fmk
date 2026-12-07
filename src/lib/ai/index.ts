@@ -5,4 +5,19 @@ export {
   buildGenerationPrompt,
   buildValidationPrompt,
 } from "./prompts";
-export { getGeminiClient, generatePeopleWithGemini, type GeminiGenerationResult } from "./gemini";
+export {
+  getGeminiClient,
+  generatePeopleWithGemini,
+  type GeminiGeneratedPerson,
+  type GeminiGenerationResult,
+} from "./gemini";
+export {
+  validateGenerateRequest,
+  validateValidateRequest,
+  parseGeneratedPeopleFromText,
+  parseValidationResultFromText,
+  type ValidatedGenerateRequest,
+  type ValidatedValidateRequest,
+  type GeneratedPersonPayload,
+  type ValidationScoreResult,
+} from "./validation";

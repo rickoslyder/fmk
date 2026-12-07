@@ -16,9 +16,10 @@ import {
   getRemainingAssignments,
   getUnassignedPeople,
 } from "@/lib/game";
-import { getPeopleByCategory, getRandomPeople } from "@/data/categories";
+import { getPeopleByCategory, getAllPeople } from "@/data/categories";
 import type {
   GameState,
+  GameSession,
   GameMode,
   Player,
   TimerConfig,
@@ -41,8 +42,15 @@ interface GameContextValue extends GameState {
   loadNextRound: (genderFilter: Gender[], ageRange: [number, number]) => boolean;
   selectPerson: (person: Person | CustomPerson) => void;
   assignPerson: (person: Person | CustomPerson, assignment: Assignment) => void;
-  skipPerson: (person: Person | CustomPerson, replacement: Person | CustomPerson) => void;
-  replacePerson: (person: Person | CustomPerson, genderFilter: Gender[], ageRange: [number, number]) => boolean;
+  skipPerson: (
+    person: Person | CustomPerson,
+    replacement: Person | CustomPerson
+  ) => void;
+  replacePerson: (
+    person: Person | CustomPerson,
+    genderFilter: Gender[],
+    ageRange: [number, number]
+  ) => boolean;
   completeRound: () => void;
   nextRound: () => void;
   endGame: () => void;
@@ -61,6 +69,17 @@ interface GameProviderProps {
   children: ReactNode;
 }
 
+/** Single-owner session pool resolver shared by loadNextRound, replacePerson, canContinue, and canReplace. */
+function resolveSessionPeoplePool(session: GameSession): Person[] {
+  if (session.customPeople && session.customPeople.length > 0) {
+    return session.customPeople;
+  }
+  if (session.categoryId === "random") {
+    return getAllPeople();
+  }
+  return getPeopleByCategory(session.categoryId);
+}
+
 export function GameProvider({ children }: GameProviderProps) {
   const [state, dispatch] = useReducer(gameReducer, initialGameState);
 
@@ -75,7 +94,14 @@ export function GameProvider({ children }: GameProviderProps) {
     ) => {
       dispatch({
         type: "START_GAME",
-        payload: { categoryId, categoryName, mode, players, timerConfig, customPeople },
+        payload: {
+          categoryId,
+          categoryName,
+          mode,
+          players,
+          timerConfig,
+          customPeople,
+        },
       });
     },
     []
@@ -85,18 +111,7 @@ export function GameProvider({ children }: GameProviderProps) {
     (genderFilter: Gender[], ageRange: [number, number]): boolean => {
       if (!state.session) return false;
 
-      const categoryId = state.session.categoryId;
-      let people: Person[];
-
-      // Use customPeople from session if available (for custom/random categories)
-      if (state.session.customPeople && state.session.customPeople.length > 0) {
-        people = state.session.customPeople;
-      } else if (categoryId === "random") {
-        people = getRandomPeople(100);
-      } else {
-        people = getPeopleByCategory(categoryId);
-      }
-
+      const people = resolveSessionPeoplePool(state.session);
       const selection = selectThreePeople(people, {
         excludeIds: state.usedPersonIds,
         genderFilter,
@@ -104,7 +119,10 @@ export function GameProvider({ children }: GameProviderProps) {
       });
 
       if (!selection) {
-        dispatch({ type: "SET_ERROR", payload: "Not enough eligible people remaining" });
+        dispatch({
+          type: "SET_ERROR",
+          payload: "Not enough eligible people remaining",
+        });
         return false;
       }
 
@@ -127,31 +145,24 @@ export function GameProvider({ children }: GameProviderProps) {
 
   const skipPerson = useCallback(
     (person: Person | CustomPerson, replacement: Person | CustomPerson) => {
-      dispatch({ type: "SKIP_PERSON", payload: person });
-      // Note: In a real implementation, you'd need to handle replacement
-      // For now, the round would just have fewer people
+      dispatch({
+        type: "REPLACE_PERSON",
+        payload: { oldPerson: person, newPerson: replacement },
+      });
     },
     []
   );
 
   const replacePerson = useCallback(
-    (person: Person | CustomPerson, genderFilter: Gender[], ageRange: [number, number]): boolean => {
+    (
+      person: Person | CustomPerson,
+      genderFilter: Gender[],
+      ageRange: [number, number]
+    ): boolean => {
       if (!state.session || !state.currentRound) return false;
 
-      const categoryId = state.session.categoryId;
-      let people: Person[];
-
-      // Use customPeople from session if available (for custom/random categories)
-      if (state.session.customPeople && state.session.customPeople.length > 0) {
-        people = state.session.customPeople;
-      } else if (categoryId === "random") {
-        people = getRandomPeople(100);
-      } else {
-        people = getPeopleByCategory(categoryId);
-      }
-
-      // Also exclude people currently in the round (not just used)
-      const currentRoundIds = new Set(state.currentRound.people.map(p => p.id));
+      const people = resolveSessionPeoplePool(state.session);
+      const currentRoundIds = new Set(state.currentRound.people.map((p) => p.id));
       const excludeIds = new Set([...state.usedPersonIds, ...currentRoundIds]);
 
       const replacement = selectOnePerson(people, {
@@ -165,7 +176,10 @@ export function GameProvider({ children }: GameProviderProps) {
         return false;
       }
 
-      dispatch({ type: "REPLACE_PERSON", payload: { oldPerson: person, newPerson: replacement } });
+      dispatch({
+        type: "REPLACE_PERSON",
+        payload: { oldPerson: person, newPerson: replacement },
+      });
       return true;
     },
     [state.session, state.currentRound, state.usedPersonIds]
@@ -190,19 +204,7 @@ export function GameProvider({ children }: GameProviderProps) {
   const canContinue = useCallback(
     (genderFilter: Gender[], ageRange: [number, number]): boolean => {
       if (!state.session) return false;
-
-      const categoryId = state.session.categoryId;
-      let people: Person[];
-
-      // Use customPeople from session if available (for custom/random categories)
-      if (state.session.customPeople && state.session.customPeople.length > 0) {
-        people = state.session.customPeople;
-      } else if (categoryId === "random") {
-        people = getRandomPeople(100);
-      } else {
-        people = getPeopleByCategory(categoryId);
-      }
-
+      const people = resolveSessionPeoplePool(state.session);
       return hasEnoughPeople(people, {
         excludeIds: state.usedPersonIds,
         genderFilter,
@@ -216,29 +218,17 @@ export function GameProvider({ children }: GameProviderProps) {
     (genderFilter: Gender[], ageRange: [number, number]): boolean => {
       if (!state.session || !state.currentRound) return false;
 
-      const categoryId = state.session.categoryId;
-      let people: Person[];
-
-      // Use customPeople from session if available (for custom/random categories)
-      if (state.session.customPeople && state.session.customPeople.length > 0) {
-        people = state.session.customPeople;
-      } else if (categoryId === "random") {
-        people = getRandomPeople(100);
-      } else {
-        people = getPeopleByCategory(categoryId);
-      }
-
-      // Check if there's at least one eligible person not in current round
-      const currentRoundIds = new Set(state.currentRound.people.map(p => p.id));
+      const people = resolveSessionPeoplePool(state.session);
+      const currentRoundIds = new Set(state.currentRound.people.map((p) => p.id));
       const excludeIds = new Set([...state.usedPersonIds, ...currentRoundIds]);
 
-      const replacement = selectOnePerson(people, {
-        excludeIds,
-        genderFilter,
-        ageRange,
-      });
-
-      return replacement !== null;
+      return (
+        selectOnePerson(people, {
+          excludeIds,
+          genderFilter,
+          ageRange,
+        }) !== null
+      );
     },
     [state.session, state.currentRound, state.usedPersonIds]
   );

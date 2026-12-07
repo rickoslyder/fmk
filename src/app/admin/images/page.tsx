@@ -5,6 +5,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { db } from "@/lib/db";
 import type { CachedImage } from "@/lib/db/schema";
+import { sanitizeImageSrc } from "@/lib/core";
 import { Trash2, ImageIcon, HardDrive, Clock, RefreshCw } from "lucide-react";
 import {
   Dialog,
@@ -194,36 +195,40 @@ export default function ImagesPage() {
         </Card>
       ) : (
         <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-4">
-          {images.slice(0, 50).map((img) => (
-            <Card key={img.id} className="group relative overflow-hidden">
-              <div className="aspect-square">
-                {img.imageBase64 ? (
-                  <img
-                    src={img.imageBase64}
-                    alt={img.personId}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <div className="w-full h-full bg-secondary flex items-center justify-center">
-                    <ImageIcon className="h-8 w-8 text-muted-foreground" />
-                  </div>
-                )}
-              </div>
-              <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center p-2">
-                <p className="text-xs text-white text-center truncate w-full">
-                  {img.personId}
-                </p>
-                <Button
-                  variant="destructive"
-                  size="sm"
-                  className="mt-2"
-                  onClick={() => handleDeleteImage(img.id)}
-                >
-                  <Trash2 className="h-3 w-3" />
-                </Button>
-              </div>
-            </Card>
-          ))}
+          {images.slice(0, 50).map((img) => {
+            const safeSrc = sanitizeImageSrc(img.imageBase64);
+            return (
+              <Card key={img.id} className="group relative overflow-hidden">
+                <div className="aspect-square">
+                  {safeSrc ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={safeSrc}
+                      alt={img.personId}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <div className="w-full h-full bg-secondary flex items-center justify-center">
+                      <ImageIcon className="h-8 w-8 text-muted-foreground" />
+                    </div>
+                  )}
+                </div>
+                <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center p-2">
+                  <p className="text-xs text-white text-center truncate w-full">
+                    {img.personId}
+                  </p>
+                  <Button
+                    variant="destructive"
+                    size="sm"
+                    className="mt-2"
+                    onClick={() => handleDeleteImage(img.id)}
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </Button>
+                </div>
+              </Card>
+            );
+          })}
         </div>
       )}
 

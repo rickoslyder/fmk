@@ -4,10 +4,11 @@ import { useState } from "react";
 import { Plus, Trash2, Save, Play, User } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { MIN_CUSTOM_CATEGORY_PEOPLE } from "@/lib/state";
 import type { Person } from "@/types";
 
 // Simple unique ID generator
-const generateId = () => `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+const generateId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
 
 interface ManualCategoryFormProps {
   onSave: (people: Person[], categoryName: string) => void;
@@ -61,7 +62,7 @@ export function ManualCategoryForm({ onSave, onSaveAndPlay }: ManualCategoryForm
   };
 
   const validPeople = getValidPeople();
-  const canSave = categoryName.trim() && validPeople.length >= 3;
+  const canSave = categoryName.trim() && validPeople.length >= MIN_CUSTOM_CATEGORY_PEOPLE;
 
   const handleSave = () => {
     if (canSave) {

@@ -1,14 +1,24 @@
 "use client";
 
-import { useState } from "react";
-import { Wand2, Loader2, AlertCircle, Bug } from "lucide-react";
+import { useState, useRef, useEffect } from "react";
+import { Wand2, Loader2, AlertCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { fetchLocalApiJson, MonotonicRequestGuard } from "@/lib/core";
+import { API_ROUTES } from "@/lib/constants";
 import type { Person } from "@/types";
 
 interface CustomCategoryFormProps {
   onGenerate: (people: Person[], categoryName: string) => void;
   isOffline?: boolean;
+}
+
+interface GenerateApiResponse {
+  success?: boolean;
+  categoryName?: string;
+  people?: Person[];
+  provider?: string;
+  error?: string;
 }
 
 const LOADING_MESSAGES = [
@@ -19,70 +29,94 @@ const LOADING_MESSAGES = [
   "Almost there...",
 ];
 
-export function CustomCategoryForm({ onGenerate, isOffline }: CustomCategoryFormProps) {
+export function CustomCategoryForm({
+  onGenerate,
+  isOffline,
+}: CustomCategoryFormProps) {
   const [prompt, setPrompt] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [loadingMessage, setLoadingMessage] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [debugInfo, setDebugInfo] = useState<string[] | null>(null);
-  const [showDebug, setShowDebug] = useState(false);
+
+  const guardRef = useRef<MonotonicRequestGuard | null>(null);
+  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => {
+    const guard = new MonotonicRequestGuard();
+    guardRef.current = guard;
+    return () => {
+      guard.dispose();
+      if (intervalRef.current !== null) {
+        clearInterval(intervalRef.current);
+        intervalRef.current = null;
+      }
+    };
+  }, []);
+
+  const clearMessageInterval = () => {
+    if (intervalRef.current !== null) {
+      clearInterval(intervalRef.current);
+      intervalRef.current = null;
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!prompt.trim() || isLoading) return;
 
+    if (!guardRef.current) {
+      guardRef.current = new MonotonicRequestGuard();
+    }
+    const guard = guardRef.current;
+    const { token, signal } = guard.begin();
+
     setIsLoading(true);
     setError(null);
-    setDebugInfo(null);
     setLoadingMessage(LOADING_MESSAGES[0]);
 
-    // Cycle through loading messages
+    clearMessageInterval();
     let messageIndex = 0;
-    const messageInterval = setInterval(() => {
+    intervalRef.current = setInterval(() => {
       messageIndex = (messageIndex + 1) % LOADING_MESSAGES.length;
       setLoadingMessage(LOADING_MESSAGES[messageIndex]);
     }, 2000);
 
     try {
-      const response = await fetch("/api/ai/generate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          prompt: prompt.trim(),
-          count: 30,
-        }),
-      });
+      const result = await fetchLocalApiJson<GenerateApiResponse>(
+        API_ROUTES.AI_GENERATE,
+        {
+          method: "POST",
+          body: {
+            prompt: prompt.trim(),
+            count: 30,
+          },
+          signal,
+        }
+      );
 
-      const data = await response.json();
+      if (!guard.isCurrent(token)) return;
+      guard.finish(token);
 
-      // Always store debug info
-      if (data.debug) {
-        setDebugInfo(data.debug);
-        console.log("[Debug Log]", data.debug);
+      if (!result.ok || !result.data) {
+        throw new Error(result.data?.error || "Failed to generate category");
       }
 
-      // Log the full response for debugging
-      console.log("[Full API Response]", JSON.stringify(data, null, 2));
-
-      if (!response.ok) {
-        throw new Error(data.error || "Failed to generate category");
+      const data = result.data;
+      if (!Array.isArray(data.people) || data.people.length === 0) {
+        throw new Error("No people were generated. Please try a different prompt.");
       }
 
-      // Check if we got any people
-      if (!data.people || data.people.length === 0) {
-        // Keep debug info visible for this error case
-        throw new Error(`No people were generated (provider: ${data.provider || "unknown"}). Check debug info below.`);
-      }
-
-      console.log(`Generated ${data.people.length} people using ${data.provider || "unknown"}`);
-      onGenerate(data.people, data.categoryName);
+      onGenerate(data.people, data.categoryName || prompt.trim());
     } catch (err) {
-      console.error("Generation error:", err);
+      if (!guard.isCurrent(token)) return;
+      guard.finish(token);
       setError(err instanceof Error ? err.message : "Something went wrong");
     } finally {
-      clearInterval(messageInterval);
-      setIsLoading(false);
-      setLoadingMessage("");
+      clearMessageInterval();
+      if (guard.isCurrent(token)) {
+        setIsLoading(false);
+        setLoadingMessage("");
+      }
     }
   };
 
@@ -132,23 +166,6 @@ export function CustomCategoryForm({ onGenerate, isOffline }: CustomCategoryForm
               <AlertCircle className="h-4 w-4 mt-0.5 flex-shrink-0" />
               <span>{error}</span>
             </div>
-            {debugInfo && debugInfo.length > 0 && (
-              <div>
-                <button
-                  type="button"
-                  onClick={() => setShowDebug(!showDebug)}
-                  className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-                >
-                  <Bug className="h-3 w-3" />
-                  {showDebug ? "Hide" : "Show"} debug info
-                </button>
-                {showDebug && (
-                  <pre className="mt-2 text-xs bg-background/50 p-2 rounded overflow-x-auto max-h-48 overflow-y-auto">
-                    {debugInfo.join("\n")}
-                  </pre>
-                )}
-              </div>
-            )}
           </CardContent>
         </Card>
       )}
