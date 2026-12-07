@@ -222,7 +222,6 @@ describe("Security & Chaos: AI Route Bounded Streaming Reader & Validation", () 
       method: "POST",
       headers: { "content-type": "application/json" },
       body: stream,
-      // @ts-expect-error duplex is required by undici for ReadableStream bodies
       duplex: "half",
     });
 
@@ -246,7 +245,6 @@ describe("Security & Chaos: AI Route Bounded Streaming Reader & Validation", () 
       method: "POST",
       headers: { "content-type": "application/json" },
       body: stream,
-      // @ts-expect-error duplex is required by undici for ReadableStream bodies
       duplex: "half",
     });
 

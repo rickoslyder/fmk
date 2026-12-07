@@ -364,7 +364,6 @@ describe("Cold-Review #3: Stalled-Stream Abort & AI Body-Read Timeout", () => {
           headers: { "content-type": "application/json" },
           body: stalled,
           signal: ac.signal,
-          // @ts-expect-error duplex required by undici for ReadableStream body
           duplex: "half",
         });
         const res = await handler(req);
